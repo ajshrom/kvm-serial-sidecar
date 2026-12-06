@@ -1541,6 +1541,23 @@ class KVMQtGui(QMainWindow):
             f"unsupported: {sorted(_unsupported)})"
         )
         if not available_fmts:
+            camera = self._selected_camera()
+            if (
+                sys.platform == "linux"
+                and camera is not None
+                and camera.unique_id.startswith("/dev/video")
+                and (width, height) in camera.resolutions
+            ):
+                settings = QCameraViewfinderSettings()
+                settings.setResolution(width, height)
+                logging.info(
+                    "Qt reported no discrete settings for %s; requesting V4L2 "
+                    "resolution %dx%d and allowing backend format negotiation",
+                    camera.name,
+                    width,
+                    height,
+                )
+                return settings
             return None
 
         for fmt in _preferred:

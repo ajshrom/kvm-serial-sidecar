@@ -275,6 +275,21 @@ class TestPickViewfinderSettings(KVMTestBase):
         app = self._make_app_with_supported([])
         self.assertIsNone(app._pick_viewfinder_settings(1920, 1080))
 
+    def test_v4l2_fallback_uses_resolution_only_negotiation(self):
+        app = self._make_app_with_supported([])
+        camera = MagicMock()
+        camera.unique_id = "/dev/video0"
+        camera.name = "Pro Capture"
+        camera.resolutions = [(1920, 1080)]
+        app.video_devices = [camera]
+        app.video_var = 0
+
+        result = app._pick_viewfinder_settings(1920, 1080)
+
+        self.assertIsNotNone(result)
+        result.setResolution.assert_called_once_with(1920, 1080)
+        result.setPixelFormat.assert_not_called()
+
     def test_result_has_correct_resolution(self):
         """The returned settings object must carry the requested resolution."""
         from PyQt5.QtMultimedia import QVideoFrame

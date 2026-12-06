@@ -128,6 +128,15 @@ Errors from Qt camera initialization are routed to
 - If saved/selected resolution is unsupported for a newly selected camera,
   code falls back to that camera's default resolution and resets menu state.
 
+On Linux, a V4L2 device may advertise a continuous or stepwise frame-size
+range. QtMultimedia/GStreamer can capture a size from that range but does not
+always enumerate individual choices in `supportedViewfinderSettings()`.
+When this occurs, `kvm_serial/backend/video.py` reads the V4L2 frame-size
+capabilities and adds a bounded set of common resolutions within the
+advertised range. The selected size is then passed to QCamera without an
+unverified pixel-format override, allowing GStreamer to negotiate the
+driver-supported format.
+
 ## Native Size and Coordinate Mapping
 
 `_on_video_native_size_changed()` updates `video_item` size and scene rect when

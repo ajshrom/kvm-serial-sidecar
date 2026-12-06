@@ -10,7 +10,12 @@ that previously lived in utils/resolution_probe.py is no longer needed.
 
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
+import errno
+import fcntl
 import logging
+import os
+import struct
+import sys
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +37,149 @@ except ImportError as e:  # pragma: no cover - environment-specific
 # empty until LoadedStatus arrives a few milliseconds later (see #47).
 PROBE_TIMEOUT_MS = 2000
 
+V4L2_BUF_TYPE_VIDEO_CAPTURE = 1
+V4L2_FRMSIZE_TYPE_DISCRETE = 1
+V4L2_FRMSIZE_TYPE_CONTINUOUS = 2
+V4L2_FRMSIZE_TYPE_STEPWISE = 3
+
+_V4L2_FMtdesc = struct.Struct("=III32sII3I")
+_V4L2_FRMSIZEENUM = struct.Struct("=11I")
+
+_IOC_READ = 2
+_IOC_WRITE = 1
+
+
+def _ioc(direction: int, ioctl_type: int, number: int, size: int) -> int:
+    """Build a Linux ioctl request without depending on v4l2-ctl."""
+    return (direction << 30) | (size << 16) | (ioctl_type << 8) | number
+
+
+VIDIOC_ENUM_FMT = _ioc(_IOC_READ | _IOC_WRITE, ord("V"), 2, _V4L2_FMtdesc.size)
+VIDIOC_ENUM_FRAMESIZES = _ioc(_IOC_READ | _IOC_WRITE, ord("V"), 74, _V4L2_FRMSIZEENUM.size)
+
+COMMON_CAPTURE_RESOLUTIONS = (
+    (640, 480),
+    (800, 600),
+    (1024, 768),
+    (1280, 720),
+    (1280, 800),
+    (1366, 768),
+    (1440, 900),
+    (1600, 900),
+    (1600, 1200),
+    (1920, 1080),
+    (1920, 1200),
+    (2048, 1152),
+    (2560, 1440),
+    (2560, 1600),
+    (3840, 2160),
+)
+
 
 class CaptureDeviceException(Exception):
     pass
+
+
+def _v4l2_fallback_resolutions(device_path: str) -> List[Tuple[int, int]]:
+    """Return practical resolutions for Linux V4L2 continuous frame-size ranges.
+
+    Some capture cards expose continuous or stepwise sizes. Qt/GStreamer can use
+    those sizes but does not include individual entries in
+    supportedViewfinderSettings(), leaving the GUI with no resolution choices.
+    """
+    if sys.platform != "linux" or not device_path.startswith("/dev/video"):
+        return []
+
+    try:
+        fd = os.open(device_path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError as e:
+        logger.debug("Could not open %s for V4L2 frame-size probing: %s", device_path, e)
+        return []
+
+    resolutions: set[Tuple[int, int]] = set()
+    try:
+        format_index = 0
+        while True:
+            descriptor = bytearray(
+                _V4L2_FMtdesc.pack(
+                    format_index,
+                    V4L2_BUF_TYPE_VIDEO_CAPTURE,
+                    0,
+                    b"",
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+            )
+            try:
+                fcntl.ioctl(fd, VIDIOC_ENUM_FMT, descriptor, True)
+            except OSError as e:
+                if e.errno in (errno.EINVAL, errno.ENOTTY):
+                    break
+                raise
+
+            _, buffer_type, _, _, pixel_format, _, _, _, _ = _V4L2_FMtdesc.unpack(descriptor)
+            format_index += 1
+            if buffer_type != V4L2_BUF_TYPE_VIDEO_CAPTURE:
+                continue
+
+            frame_index = 0
+            while True:
+                frame_size = bytearray(
+                    _V4L2_FRMSIZEENUM.pack(frame_index, pixel_format, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+                )
+                try:
+                    fcntl.ioctl(fd, VIDIOC_ENUM_FRAMESIZES, frame_size, True)
+                except OSError as e:
+                    if e.errno in (errno.EINVAL, errno.ENOTTY):
+                        break
+                    raise
+
+                values = _V4L2_FRMSIZEENUM.unpack(frame_size)
+                frame_type = values[2]
+                dimensions = values[3:9]
+                frame_index += 1
+
+                if frame_type == V4L2_FRMSIZE_TYPE_DISCRETE:
+                    resolutions.add((dimensions[0], dimensions[1]))
+                    continue
+                if frame_type not in (
+                    V4L2_FRMSIZE_TYPE_CONTINUOUS,
+                    V4L2_FRMSIZE_TYPE_STEPWISE,
+                ):
+                    continue
+
+                (
+                    min_width,
+                    max_width,
+                    step_width,
+                    min_height,
+                    max_height,
+                    step_height,
+                ) = dimensions
+                step_width = max(step_width, 1)
+                step_height = max(step_height, 1)
+
+                candidates = COMMON_CAPTURE_RESOLUTIONS + (
+                    (min_width, min_height),
+                    (max_width, max_height),
+                )
+                for width, height in candidates:
+                    if (
+                        min_width <= width <= max_width
+                        and min_height <= height <= max_height
+                        and (width - min_width) % step_width == 0
+                        and (height - min_height) % step_height == 0
+                    ):
+                        resolutions.add((width, height))
+    except OSError as e:
+        logger.debug("V4L2 frame-size probing failed for %s: %s", device_path, e)
+    finally:
+        os.close(fd)
+
+    return sorted(resolutions, key=lambda wh: (wh[0] * wh[1], wh[0]), reverse=True)
 
 
 @dataclass
@@ -144,6 +289,21 @@ def _probe_camera(info: QCameraInfo, index: int) -> CameraProperties:
     # QCameraViewfinderSettings.setResolution(0, 0).
     if not resolutions and default_res[0] > 0:
         resolutions = [default_res]
+
+    if not settings_list:
+        fallback = _v4l2_fallback_resolutions(info.deviceName())
+        if fallback:
+            logger.info(
+                "Qt reported no discrete resolutions for %s; using %d V4L2 "
+                "continuous/stepwise presets",
+                info.description(),
+                len(fallback),
+            )
+            resolutions = sorted(
+                set(resolutions) | set(fallback),
+                key=lambda wh: (wh[0] * wh[1], wh[0]),
+                reverse=True,
+            )
 
     return CameraProperties(
         index=index,

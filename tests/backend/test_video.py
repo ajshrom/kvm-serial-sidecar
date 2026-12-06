@@ -5,7 +5,9 @@ at the module level so they don't require a real camera or display server.
 """
 
 from unittest.mock import patch, MagicMock
+import errno
 import pytest
+import struct
 
 from PyQt5.QtMultimedia import QCamera
 
@@ -190,6 +192,33 @@ class TestEnumerateCameras:
         assert cameras[0].resolutions == [(1280, 720)]
         assert cameras[0].default_resolution == (1280, 720)
 
+    def test_empty_viewfinder_settings_uses_linux_v4l2_fallback(self, fake_info):
+        from kvm_serial.backend import video as video_mod
+
+        fake_info.deviceName.return_value = "/dev/video0"
+        cam = MagicMock()
+        cam.supportedViewfinderSettings.return_value = []
+        current = MagicMock()
+        size = MagicMock()
+        size.isValid.return_value = True
+        size.width.return_value = 2048
+        size.height.return_value = 2160
+        current.resolution.return_value = size
+        cam.viewfinderSettings.return_value = current
+
+        with (
+            patch.object(video_mod.QCameraInfo, "availableCameras", return_value=[fake_info]),
+            patch.object(video_mod, "QCamera", return_value=cam),
+            patch.object(
+                video_mod,
+                "_v4l2_fallback_resolutions",
+                return_value=[(1920, 1080), (1280, 720)],
+            ),
+        ):
+            cameras = video_mod.enumerate_cameras()
+
+        assert cameras[0].resolutions == [(2048, 2160), (1920, 1080), (1280, 720)]
+
     def test_failing_probe_skips_camera_without_raising(self, fake_info, fake_camera_factory):
         """A QCamera that throws should not abort enumeration of other devices."""
         from kvm_serial.backend import video as video_mod
@@ -218,6 +247,71 @@ class TestEnumerateCameras:
 
         assert len(cameras) == 1
         assert cameras[0].name == "FaceTime HD Camera"
+
+
+class TestV4l2FallbackResolutions:
+    def test_stepwise_ranges_include_common_resolutions(self):
+        from kvm_serial.backend import video as video_mod
+
+        pixel_format = int.from_bytes(b"YUYV", "little")
+        ioctl_calls = 0
+
+        def fake_ioctl(_fd, request, buffer, mutate):
+            nonlocal ioctl_calls
+            assert mutate is True
+            ioctl_calls += 1
+            if request == video_mod.VIDIOC_ENUM_FMT:
+                if struct.unpack_from("=I", buffer)[0] != 0:
+                    raise OSError(errno.EINVAL, "end of formats")
+                buffer[:] = video_mod._V4L2_FMtdesc.pack(
+                    0,
+                    video_mod.V4L2_BUF_TYPE_VIDEO_CAPTURE,
+                    0,
+                    b"",
+                    pixel_format,
+                    0,
+                    0,
+                    0,
+                    0,
+                )
+                return
+            if request == video_mod.VIDIOC_ENUM_FRAMESIZES:
+                if struct.unpack_from("=I", buffer)[0] != 0:
+                    raise OSError(errno.EINVAL, "end of frame sizes")
+                buffer[:] = video_mod._V4L2_FRMSIZEENUM.pack(
+                    0,
+                    pixel_format,
+                    video_mod.V4L2_FRMSIZE_TYPE_CONTINUOUS,
+                    48,
+                    2048,
+                    1,
+                    32,
+                    2160,
+                    1,
+                    0,
+                    0,
+                )
+                return
+            raise AssertionError(f"Unexpected ioctl request {request}")
+
+        with (
+            patch.object(video_mod.sys, "platform", "linux"),
+            patch.object(video_mod.os, "open", return_value=42),
+            patch.object(video_mod.os, "close") as close,
+            patch.object(video_mod.fcntl, "ioctl", side_effect=fake_ioctl),
+        ):
+            resolutions = video_mod._v4l2_fallback_resolutions("/dev/video0")
+
+        assert (1920, 1080) in resolutions
+        assert (1920, 1200) in resolutions
+        assert (2048, 2160) in resolutions
+        close.assert_called_once_with(42)
+
+    def test_non_linux_probe_returns_empty_list(self):
+        from kvm_serial.backend import video as video_mod
+
+        with patch.object(video_mod.sys, "platform", "darwin"):
+            assert video_mod._v4l2_fallback_resolutions("/dev/video0") == []
 
 
 class TestWaitForLoaded:
