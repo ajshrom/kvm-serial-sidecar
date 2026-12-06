@@ -97,14 +97,18 @@ class VideoGraphicsView(QGraphicsView):
 
     def focusInEvent(self, event: QFocusEvent) -> None:
         logging.info("Video view focused - keyboard capture enabled")
+        self.grabKeyboard()
         if self.main_window:
             self.main_window.keyboard_var = True
         super().focusInEvent(event)
 
     def focusOutEvent(self, event: QFocusEvent) -> None:
         logging.info("Video view unfocused - keyboard capture disabled")
+        self.releaseKeyboard()
         if self.main_window:
             self.main_window.keyboard_var = False
+            if self.main_window.keyboard_op:
+                self.main_window.keyboard_op.release_all()
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:

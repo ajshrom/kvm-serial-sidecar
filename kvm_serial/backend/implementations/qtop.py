@@ -158,6 +158,12 @@ class QtOp(BaseOp):
             except KeyError:
                 # This may be an alphanumeric character instead
                 text = event.text()
+                if Qt.Key.Key_A <= qt_key <= Qt.Key.Key_Z and event.modifiers() & (
+                    Qt.KeyboardModifier.ControlModifier
+                    | Qt.KeyboardModifier.AltModifier
+                    | Qt.KeyboardModifier.MetaModifier
+                ):
+                    text = chr(qt_key).lower()
                 if len(text) == 0:
                     # Backup method as event.text() doesn't return for key combos
                     try:
@@ -203,3 +209,8 @@ class QtOp(BaseOp):
         scancode = merge_scancodes([scan_modifiers, scancode])
         logging.debug(f"{scancode}\t({', '.join([hex(i) for i in scancode])})")
         self.hid_serial_out.send_scancode(bytes(scancode))
+
+    def release_all(self):
+        """Release every modifier and key, including after a keyboard focus transition."""
+        self.modifier_map.clear()
+        self.hid_serial_out.send_scancode(bytes(8))
