@@ -184,6 +184,7 @@ class TestKVMEventHandling(
     def test_keyboard_press_event_processing(self):
         """Test keyboard press event processing."""
         app = self.create_kvm_app()
+        app.keyboard_var = True
         mock_keyboard_op = MagicMock()
         mock_keyboard_op.parse_key.return_value = True
         app.keyboard_op = mock_keyboard_op
@@ -205,6 +206,7 @@ class TestKVMEventHandling(
     def test_keyboard_press_modifier_keys(self):
         """Test keyboard press event processing for modifier keys."""
         app = self.create_kvm_app()
+        app.keyboard_var = True
         mock_keyboard_op = MagicMock()
         mock_keyboard_op.parse_key.return_value = True
         app.keyboard_op = mock_keyboard_op
@@ -246,9 +248,23 @@ class TestKVMEventHandling(
         with patch("kvm_serial.kvm.QMainWindow.keyPressEvent"):
             app.keyPressEvent(mock_event)
 
+    def test_keyboard_press_is_ignored_when_view_not_capturing_input(self):
+        app = self.create_kvm_app()
+        app.keyboard_var = False
+        app.keyboard_op = MagicMock()
+        mock_event = MagicMock(spec=QKeyEvent)
+        mock_event.key.return_value = Qt.Key.Key_A
+        mock_event.type.return_value = QEvent.Type.KeyPress
+
+        with patch("kvm_serial.kvm.QMainWindow.keyPressEvent"):
+            app.keyPressEvent(mock_event)
+
+        app.keyboard_op.parse_key.assert_not_called()
+
     def test_keyboard_release_event_processing(self):
         """Test keyboard release event processing."""
         app = self.create_kvm_app()
+        app.keyboard_var = True
         mock_keyboard_op = MagicMock()
         app.keyboard_op = mock_keyboard_op
 
@@ -266,6 +282,7 @@ class TestKVMEventHandling(
     def test_keyboard_serial_exception_handling(self):
         """Test handling of serial exceptions during keyboard operations."""
         app = self.create_kvm_app()
+        app.keyboard_var = True
         mock_keyboard_op = MagicMock()
         mock_keyboard_op.parse_key.side_effect = SerialException("Port disconnected")
         app.keyboard_op = mock_keyboard_op
@@ -401,6 +418,7 @@ class TestKVMEventHandling(
     def test_keyboard_alphanumeric_classification(self):
         """Test keyboard events are classified as alphanumeric or modifier."""
         app = self.create_kvm_app()
+        app.keyboard_var = True
         mock_keyboard_op = MagicMock()
         mock_keyboard_op.parse_key.return_value = True
         app.keyboard_op = mock_keyboard_op
@@ -430,6 +448,7 @@ class TestKVMEventHandling(
     def test_serial_communication_error_recovery(self):
         """Test recovery from serial communication errors during events."""
         app = self.create_kvm_app()
+        app.keyboard_var = True
 
         # Test keyboard operation with serial error
         mock_keyboard_op = MagicMock()

@@ -153,6 +153,21 @@ which prefers `video_item.nativeSize()` and falls back to camera/default values.
 If native size is not available yet (for example, very early startup), it
 falls back to `video_view.grab()`.
 
+## AI Capture Attachments
+
+The Edit menu also provides:
+
+- **Capture Full Frame for AI**: captures the current native video frame and
+  opens an exact-pixel preview.
+- **Select Region for AI**: suspends target HID input and allows a rectangle to
+  be dragged over the KVM image. Escape cancels selection and releases capture.
+
+Selection coordinates are based on the native `QGraphicsScene` space, with
+clamping for source-frame pixel bounds. The selection overlay is hidden before
+the video item is rendered, so overlay pixels and other desktop UI are never
+included in the preview. Captures are retained in memory only until replaced
+or the application exits; they are not uploaded automatically.
+
 ## Linux Runtime Dependencies
 
 QtMultimedia requires system runtime libraries/plugins on Linux.

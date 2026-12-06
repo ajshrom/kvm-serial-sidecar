@@ -26,6 +26,9 @@ from PyQt5.QtGui import (
     QFocusEvent,
     QWheelEvent,
     QPainter,
+    QPen,
+    QBrush,
+    QColor,
 )
 from PyQt5.QtMultimedia import QCamera, QCameraViewfinderSettings, QVideoFrame
 from PyQt5.QtMultimediaWidgets import QGraphicsVideoItem
@@ -51,6 +54,11 @@ from kvm_serial.utils import scancode_to_ascii, string_to_scancodes
 from kvm_serial.backend.video import CameraProperties, enumerate_cameras, wait_for_loaded
 from kvm_serial.backend.implementations.qtop import QtOp
 from kvm_serial.backend.implementations.mouseop import MouseOp, MouseButton
+from kvm_serial.capture import (
+    CapturePreviewDialog,
+    new_capture_attachment,
+    normalize_capture_region,
+)
 
 
 # Subclass QGraphicsView so clicks inside the view can receive focus and
@@ -59,6 +67,8 @@ class VideoGraphicsView(QGraphicsView):
     mousePressed = pyqtSignal(float, float, Qt.MouseButton, bool)
     mouseReleased = pyqtSignal(float, float, Qt.MouseButton, bool)
     mouseMoved = pyqtSignal(float, float)
+    selectionUpdated = pyqtSignal(float, float, float, float)
+    selectionFinished = pyqtSignal(float, float, float, float)
 
     def __init__(self, scene=None, parent=None):
         super().__init__(scene, parent)
@@ -69,6 +79,18 @@ class VideoGraphicsView(QGraphicsView):
         # Enable mouse tracking
         self.setMouseTracking(True)
         self.main_window = None
+        self.selection_active = False
+        self.selection_start = None
+        self.selection_item = self.scene().addRect(
+            0,
+            0,
+            0,
+            0,
+            QPen(QColor(38, 132, 255), 2),
+            QBrush(QColor(38, 132, 255, 48)),
+        )
+        self.selection_item.setZValue(10)
+        self.selection_item.setVisible(False)
 
         # Find and store reference to main window
         widget = self
@@ -77,23 +99,66 @@ class VideoGraphicsView(QGraphicsView):
         self.main_window = widget
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
-        # Ensure the view receives focus when clicked so focus events fire
-        self.setFocus()
-        # Convert to scene coordinates
         scene_pos = self.mapToScene(event.pos())
+        if self.selection_active:
+            self.selection_start = scene_pos
+            self.selection_item.setRect(scene_pos.x(), scene_pos.y(), 0, 0)
+            self.selection_item.setVisible(True)
+            event.accept()
+            return
+
+        self.setFocus()
         self.mousePressed.emit(scene_pos.x(), scene_pos.y(), event.button(), True)
         return super().mousePressEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         scene_pos = self.mapToScene(event.pos())
+        if self.selection_active and self.selection_start is not None:
+            self._emit_selection(self.selection_start, scene_pos, finished=True)
+            self.selection_active = False
+            self.selection_start = None
+            self.selection_item.setVisible(False)
+            event.accept()
+            return
         self.mouseReleased.emit(scene_pos.x(), scene_pos.y(), event.button(), False)
         return super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         scene_pos = self.mapToScene(event.pos())
+        if self.selection_active and self.selection_start is not None:
+            self._emit_selection(self.selection_start, scene_pos, finished=False)
+            event.accept()
+            return
         self.mouseMoved.emit(scene_pos.x(), scene_pos.y())
         # logging.debug(f"View mouse move: {scene_pos.x():.1f}, {scene_pos.y():.1f}")
         return super().mouseMoveEvent(event)
+
+    def start_selection(self):
+        self.selection_active = True
+        self.selection_start = None
+        self.selection_item.setVisible(False)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def cancel_selection(self):
+        self.selection_active = False
+        self.selection_start = None
+        self.selection_item.setVisible(False)
+        self.unsetCursor()
+
+    def _emit_selection(self, start, end, finished: bool):
+        values = (start.x(), start.y(), end.x(), end.y())
+        left = min(start.x(), end.x())
+        top = min(start.y(), end.y())
+        self.selection_item.setRect(
+            left,
+            top,
+            abs(end.x() - start.x()),
+            abs(end.y() - start.y()),
+        )
+        if finished:
+            self.selectionFinished.emit(*values)
+        else:
+            self.selectionUpdated.emit(*values)
 
     def focusInEvent(self, event: QFocusEvent) -> None:
         logging.info("Video view focused - keyboard capture enabled")
@@ -112,6 +177,12 @@ class VideoGraphicsView(QGraphicsView):
         super().focusOutEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        if self.selection_active and event.key() == Qt.Key.Key_Escape:
+            self.cancel_selection()
+            if self.main_window:
+                self.main_window._end_capture_selection()
+            event.accept()
+            return
         # Let the main window handle the key event first
         if self.main_window:
             self.main_window.keyPressEvent(event)
@@ -215,6 +286,8 @@ class KVMQtGui(QMainWindow):
 
         # Initialise state variables
         self.baud_rate_var = self.baud_rates[3]  # Default to 9600
+        self.capture_attachment = None
+        self.capture_preview_dialog = None
 
         # Perform initialisation
         self.__init_window()
@@ -288,6 +361,14 @@ class KVMQtGui(QMainWindow):
         screenshot_action = QAction("Take Screenshot", self)
         screenshot_action.triggered.connect(self._take_screenshot)
         edit_menu.addAction(screenshot_action)
+
+        capture_action = QAction("Capture Full Frame for AI", self)
+        capture_action.triggered.connect(self._capture_full_frame)
+        edit_menu.addAction(capture_action)
+
+        select_region_action = QAction("Select Region for AI", self)
+        select_region_action.triggered.connect(self._start_capture_selection)
+        edit_menu.addAction(select_region_action)
 
         # Add CTRL+ALT+DEL action
         ctrl_alt_del_action = QAction("Send CTRL+ALT+DEL", self)
@@ -456,6 +537,7 @@ class KVMQtGui(QMainWindow):
             self.video_view.mousePressed.connect(self._on_mouse_click)
             self.video_view.mouseReleased.connect(self._on_mouse_click)
             self.video_view.mouseMoved.connect(self._on_mouse_move)
+            self.video_view.selectionFinished.connect(self._capture_selected_region)
         except (AttributeError, TypeError) as e:
             logging.warning(f"Could not connect video view mouse signals: {e}")
 
@@ -712,6 +794,66 @@ class KVMQtGui(QMainWindow):
                 "Screenshot",
                 "Screenshot copied to clipboard.",
             )
+
+    def _capture_full_frame(self):
+        pixmap = self._grab_video_frame()
+        if pixmap is None or pixmap.isNull():
+            QMessageBox.warning(self, "Capture", "No video frame available to capture.")
+            return
+        self._show_capture_preview(pixmap)
+
+    def _start_capture_selection(self):
+        if not hasattr(self, "video_view"):
+            return
+        self.video_view.start_selection()
+        self.video_view.setFocus()
+        self.keyboard_var = False
+        if self.keyboard_op:
+            self.keyboard_op.release_all()
+        logging.info("Capture region selection started; target HID input suspended")
+
+    def _capture_selected_region(self, x1, y1, x2, y2):
+        self.video_view.selection_item.setVisible(False)
+        pixmap = self._grab_video_frame()
+        if pixmap is None or pixmap.isNull():
+            self._end_capture_selection()
+            QMessageBox.warning(self, "Capture", "No video frame available to capture.")
+            return
+
+        region = normalize_capture_region(
+            x1,
+            y1,
+            x2,
+            y2,
+            pixmap.width(),
+            pixmap.height(),
+        )
+        if region is None:
+            self._end_capture_selection()
+            QMessageBox.warning(
+                self,
+                "Capture",
+                "Select a non-empty region inside the captured image.",
+            )
+            return
+
+        cropped = pixmap.copy(region.x, region.y, region.width, region.height)
+        self._show_capture_preview(cropped, region)
+        self._end_capture_selection()
+
+    def _show_capture_preview(self, pixmap, region=None):
+        self.capture_attachment = new_capture_attachment(pixmap, region)
+        if self.capture_preview_dialog is not None:
+            self.capture_preview_dialog.close()
+        self.capture_preview_dialog = CapturePreviewDialog(self.capture_attachment, self)
+        self.capture_preview_dialog.show()
+
+    def _end_capture_selection(self):
+        self.video_view.cancel_selection()
+        if self.hide_mouse_var:
+            self.video_view.setCursor(Qt.CursorShape.BlankCursor)
+        if self.video_view.hasFocus():
+            self.keyboard_var = True
 
     def _save_settings(self):
         """
@@ -1774,7 +1916,7 @@ class KVMQtGui(QMainWindow):
         """
         logging.debug(f"Key pressed: {event.key()} (0x{event.key():02x})")
 
-        if self.keyboard_op:
+        if self.keyboard_op and self.keyboard_var:
             try:
                 # parse_key returns True on successful parse
                 self.keyboard_var = self.keyboard_op.parse_key(event)
@@ -1801,7 +1943,7 @@ class KVMQtGui(QMainWindow):
         logging.debug(f"Key released: {event.key()} (0x{event.key():02x})")
 
         try:
-            if self.keyboard_op:
+            if self.keyboard_op and self.keyboard_var:
                 self.keyboard_op.parse_key(event)
         except SerialException as e:
             QMessageBox.critical(self, "Error", f"Error writing to serial port: {e}")
