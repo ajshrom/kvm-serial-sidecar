@@ -20,6 +20,9 @@ kvm.build
 kvm.dist
 uv.lock
 .venv/
+.env
+.env.*
+!.env.example
 
 # MkDocs build output
 site/

@@ -111,6 +111,7 @@ class KVMTestBase(unittest.TestCase):
             "QVBoxLayout",
             "QWidget",
             "QSizePolicy",
+            "QSplitter",
         ]
 
         for widget in qt_widgets:
@@ -133,6 +134,7 @@ class KVMTestBase(unittest.TestCase):
         patches.append(patch("PyQt5.QtMultimedia.QCamera"))
         patches.append(patch("PyQt5.QtMultimedia.QCameraViewfinderSettings"))
         patches.append(patch("PyQt5.QtMultimediaWidgets.QGraphicsVideoItem"))
+        patches.append(patch("kvm_serial.ai_ui.AISidebar"))
 
         return patches
 

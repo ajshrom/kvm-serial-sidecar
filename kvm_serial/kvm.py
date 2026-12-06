@@ -46,6 +46,7 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QSizePolicy,
+    QSplitter,
 )
 
 import kvm_serial.utils.settings as settings_util
@@ -59,6 +60,7 @@ from kvm_serial.capture import (
     new_capture_attachment,
     normalize_capture_region,
 )
+from kvm_serial.ai_ui import AISidebar
 
 
 # Subclass QGraphicsView so clicks inside the view can receive focus and
@@ -294,6 +296,7 @@ class KVMQtGui(QMainWindow):
         self.__init_menu()
         self.__init_status_bar()
         self.__init_video()
+        self.__init_ai_sidebar()
         self.__init_timers()
 
     def __init_window(self):
@@ -310,6 +313,8 @@ class KVMQtGui(QMainWindow):
         self.main_layout = QVBoxLayout()
         self.main_layout.setContentsMargins(0, 0, 0, 0)
         self.main_layout.setSpacing(0)
+        self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.main_layout.addWidget(self.content_splitter, 1)
 
         # Create central widget to hold layout
         self.central_widget = QWidget()
@@ -399,6 +404,12 @@ class KVMQtGui(QMainWindow):
         # View menu
         view_menu = menubar.addMenu("View")
         view_menu = cast(QMenu, view_menu)  # hush PyLance
+        self.ai_pane_action = QAction("Show AI Pane", self)
+        self.ai_pane_action.setCheckable(True)
+        self.ai_pane_action.setChecked(True)
+        self.ai_pane_action.triggered.connect(self._toggle_ai_pane)
+        view_menu.addAction(self.ai_pane_action)
+
         status_action = QAction("Show Status Bar", self)
         status_action.setCheckable(True)
         status_action.setChecked(self.show_status_var)
@@ -520,8 +531,7 @@ class KVMQtGui(QMainWindow):
         # Native size is reported asynchronously after the camera starts streaming.
         self.video_item.nativeSizeChanged.connect(self._on_video_native_size_changed)
 
-        # Add video view to main layout
-        self.main_layout.addWidget(self.video_view, 1)  # 1 = stretch factor
+        self.content_splitter.addWidget(self.video_view)
 
         # Set mouse tracking on video view
         self.video_view.setMouseTracking(True)
@@ -540,6 +550,16 @@ class KVMQtGui(QMainWindow):
             self.video_view.selectionFinished.connect(self._capture_selected_region)
         except (AttributeError, TypeError) as e:
             logging.warning(f"Could not connect video view mouse signals: {e}")
+
+    def __init_ai_sidebar(self):
+        self.ai_sidebar = AISidebar(self)
+        self.content_splitter.addWidget(self.ai_sidebar)
+        self.content_splitter.setStretchFactor(0, 4)
+        self.content_splitter.setStretchFactor(1, 1)
+
+        application = QApplication.instance()
+        if application is not None:
+            application.focusChanged.connect(self._on_application_focus_changed)
 
     def __init_timers(self):
         # QtMultimedia owns the frame pipeline; no per-frame Python timer is needed.
@@ -843,6 +863,7 @@ class KVMQtGui(QMainWindow):
 
     def _show_capture_preview(self, pixmap, region=None):
         self.capture_attachment = new_capture_attachment(pixmap, region)
+        self.ai_sidebar.set_attachment(self.capture_attachment)
         if self.capture_preview_dialog is not None:
             self.capture_preview_dialog.close()
         self.capture_preview_dialog = CapturePreviewDialog(self.capture_attachment, self)
@@ -854,6 +875,21 @@ class KVMQtGui(QMainWindow):
             self.video_view.setCursor(Qt.CursorShape.BlankCursor)
         if self.video_view.hasFocus():
             self.keyboard_var = True
+
+    def _toggle_ai_pane(self, checked):
+        self.ai_sidebar.setVisible(checked)
+        if checked:
+            self.ai_sidebar.prompt.setFocus()
+        else:
+            self.video_view.setFocus()
+
+    def _on_application_focus_changed(self, _old, new):
+        if new is None or not hasattr(self, "ai_sidebar"):
+            return
+        if new is self.ai_sidebar or self.ai_sidebar.isAncestorOf(new):
+            self.keyboard_var = False
+            if self.keyboard_op:
+                self.keyboard_op.release_all()
 
     def _save_settings(self):
         """

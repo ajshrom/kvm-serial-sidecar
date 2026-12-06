@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import math
 from typing import Optional
 
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QBuffer, QIODevice, Qt
 from PyQt5.QtGui import QPixmap
 from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
@@ -27,6 +27,16 @@ class CaptureAttachment:
     @property
     def is_full_frame(self) -> bool:
         return self.region is None
+
+    def to_png_bytes(self) -> bytes:
+        buffer = QBuffer()
+        buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+        try:
+            if not self.image.save(buffer, "PNG"):
+                raise ValueError("Failed to encode capture as PNG")
+            return bytes(buffer.data())
+        finally:
+            buffer.close()
 
 
 def viewport_to_source_point(

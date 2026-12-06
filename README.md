@@ -48,6 +48,54 @@ kvm-serial supports both CH9329 and CH9350L bridge hardware. See the user guides
 - [CH9350L User Guide](docs/CH9350L_GUIDE.md) — dipswitch configuration, working states, and usage for CH9350L modules
 - [SUPPORTED_DEVICES.md](docs/SUPPORTED_DEVICES.md) — protocol and feature comparison
 
+## AI Sidecar
+
+The fork includes an optional cloud vision sidebar. Captures stay in memory and
+are never transmitted until you explicitly press **Send to Cloud**. The
+sidebar can be resized or hidden from the **View > Show AI Pane** menu.
+
+Copy `.env.example` to `.env`, provide an approved OpenAI-compatible API key and
+vision model, and restrict the file to your account:
+
+```bash
+cp .env.example .env
+chmod 400 .env
+```
+
+Configure these variables:
+
+```dotenv
+KVM_AI_API_KEY=your-project-key
+KVM_AI_BASE_URL=https://api.openai.com/v1
+KVM_AI_MODEL=gpt-6.1-terra
+KVM_AI_TIMEOUT_SECONDS=120
+```
+
+`.env` and `.env.*` are Git-ignored. Do not force-add the file. For OpenAI,
+use a dedicated API project with an expiration and hard spend limit.
+
+Launch the sidecar-enabled checkout from its root:
+
+```bash
+./scripts/run-sidecar.sh
+```
+
+Use **Edit > Capture Full Frame for AI** or **Select Region for AI**, review the
+preview, enter a prompt, and then press **Send to Cloud**. Follow-up prompts
+reuse in-memory conversation history; select a fresh capture whenever the
+target display changes. **New Conversation** clears history. **Cancel** stops
+processing further streamed chunks and does not retry automatically.
+
+Research mode is explicitly unavailable until a provider-supported search tool
+is configured. Responses are rendered as untrusted text/Markdown and are never
+executed or used to generate HID events.
+
+To roll back to the unchanged personal installation, continue using:
+
+```bash
+/home/alex/bin/start-kvm-serial.sh
+```
+
 ## Kit List
 
 This module requires a little bit of hardware to get going. You will need:
