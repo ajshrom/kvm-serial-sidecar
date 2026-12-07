@@ -1,5 +1,30 @@
 # Contributing to KVM Serial
 
+## Contributing to KVM Serial Sidecar
+
+This repository is a personal fork of
+[sjmf/kvm-serial](https://github.com/sjmf/kvm-serial) with an integrated AI
+vision sidebar. Contributions for the general KVM implementation should
+usually be submitted upstream; use this fork for sidecar, integration,
+Magewell-specific, and Precision-specific work.
+
+For sidecar contributions:
+
+- Keep AI/provider code isolated from upstream capture and HID paths.
+- Preserve explicit submission: never upload captures, prompts, or screen
+  content continuously or automatically.
+- Never commit `.env`, `.kvm-sidecar-config.json`, API keys, captured screens,
+  private prompts, or private configuration.
+- Treat model output and captured screen text as untrusted; do not execute
+  output or convert it into keyboard/mouse actions.
+- Include automated tests for capture geometry, provider construction,
+  conversation state, cancellation, focus, and HID gating.
+- Hardware compatibility patches must document the tested device and observed
+  resolution/frame-rate/input behavior. Do not claim hardware verification
+  from mocks alone.
+
+The original upstream contribution guidance continues below.
+
 Firstly, thank you for taking the time to contribute! I really appreciate it. ❤️
 
 This guide outlines how to contribute to the KVM Serial project, and helps ensure a smooth experience for everyone involved.
@@ -116,15 +141,19 @@ Open a [new issue](../../issues/new) with a clear, descriptive title that summar
 
 ### Pull Requests
 
+For sidecar work, target this fork's `feature/...` branches and do not rebase or
+rewrite the working personal installation. Keep upstream reconciliation
+separate from sidecar features when possible.
+
 #### Before Creating a Pull Request
 
 1. **Create an Issue First**: For significant changes, create an issue to discuss the approach
 2. **Fork and Branch**: Create a feature branch from `main`
-3. **Stay Updated**: Regularly sync with upstream:
+3. **Stay Updated**: Sync this fork selectively with upstream:
 
    ```bash
    git fetch upstream
-   git rebase upstream/main
+   # Reconcile in a separate branch, test with hardware, then merge selectively.
    ```
 
 #### Pull Request Guidelines

@@ -4,10 +4,14 @@ This file provides guidance for coding agents and contributors working in this r
 
 ## What this project is
 
-A software KVM (Keyboard, Video, Mouse) controller for UART-to-USB-HID bridge chips. It captures local keyboard and mouse input and transmits it over serial to either a CH9329 or CH9350L chip, which emulates USB HID devices on the remote machine. A video capture card provides the screen feed back to the host.
+KVM Serial Sidecar is a personal fork of
+[`sjmf/kvm-serial`](https://github.com/sjmf/kvm-serial). It retains the native
+software KVM for CH9329 and CH9350L UART-to-USB-HID bridges and adds an
+explicit cloud-vision sidebar to the desktop GUI.
 
 The package has two entry points:
-- **GUI** (`kvm_serial/kvm.py`): PyQt5 app with live video, menus, settings persistence
+- **GUI** (`kvm_serial/kvm.py`): PyQt5 KVM with live video, capture tools, AI
+  sidebar, menus, and settings persistence
 - **Headless CLI** (`kvm_serial/control.py`): Terminal-based, for Pi-to-Pi or server use
 
 ## Setup
@@ -22,6 +26,8 @@ uv run kvm-gui             # run GUI directly without install
 
 ```bash
 # Run GUI
+./scripts/run-sidecar.sh
+# Equivalent direct command
 python -m kvm_serial
 
 # Run headless control script
@@ -79,15 +85,39 @@ All backends extend `BaseOp` (abstract) and implement `run()`. `KeyboardListener
 ### GUI application (`kvm_serial/kvm.py`)
 
 `KVMQtGui(QMainWindow)` orchestrates everything:
-- `VideoCaptureWorker(QThread)` — on-demand frame capture, communicates via Qt signals
-- `CameraEnumerationThread(QThread)` — async camera discovery (avoids macOS permission hang)
-- `VideoGraphicsView(QGraphicsView)` — subclassed to handle focus, keyboard, and mouse events
+- `QGraphicsVideoItem` — receives the live camera stream directly from QtMultimedia
+- `VideoGraphicsView(QGraphicsView)` — handles focus, keyboard, mouse, capture
+  selection, pointer parking, and source-coordinate mapping
+- `AISidebar(QWidget)` — renders local conversation state and starts a
+  background streaming worker
 - Settings persisted to `.kvm_settings.ini` via `kvm_serial/utils/settings.py`
 - `__init_devices()` is deferred via `QTimer.singleShot(0, ...)` to not block the event loop
 
-Video path: QTimer fires → `_request_video_frame()` → worker emits `frame_ready` → `_on_frame_ready()` converts BGR→RGB and renders to `QGraphicsScene`.
+Video path: `QCamera` streams decoded frames into `QGraphicsVideoItem`. The GUI
+does not own a competing capture reader.
 
 Mouse coordinates are in scene space (native camera resolution), not window pixels. `_on_mouse_move()` guards against out-of-bounds before calling `MouseOp.on_move()`.
+
+### Sidecar (`kvm_serial/ai.py`, `ai_ui.py`, `capture.py`, `ai_config.py`)
+
+- `capture.py` owns capture geometry and PNG attachment creation.
+- `ai.py` owns provider-neutral conversation state and the OpenAI-compatible
+  streaming adapter.
+- `ai_ui.py` owns the sidebar, capture ordering/deletion, font controls, and
+  cancellation worker.
+- `ai_config.py` reads/writes `.kvm-sidecar-config.json`, which is ignored by
+  Git and contains the locally editable system prompt.
+
+The provider is advisory only. Captures and prompts must be sent only after
+explicit user submission. Never execute model output, send HID events from
+model output, automatically open links, or upload continuously.
+
+### Protected local configuration
+
+- `.env` contains provider endpoint/model/key values and must remain ignored.
+- `.kvm-sidecar-config.json` contains the system prompt and must remain ignored.
+- Never log credentials, full prompts, screenshots, or encoded image payloads.
+- Do not add automatic retries for paid requests.
 
 ### Video capture (`kvm_serial/backend/video.py`)
 
@@ -106,6 +136,10 @@ QCamera -> Qt's GStreamer media plugin
 
 `CameraProperties` holds device metadata (`index, name, unique_id, width, height, fps, resolutions, default_resolution`) with the live `QCameraInfo` object for passing to `QCamera()` when opening. The GUI menu position (`self.video_var`) maps directly to the enumerated device list; no platform-specific index translation is needed.
 
+On Linux, `backend/video.py` falls back to V4L2 frame-size range introspection
+when Qt reports no discrete sizes. Preserve this Magewell compatibility path
+unless equivalent behavior has been verified on real hardware.
+
 ### Keyboard layouts (`kvm_serial/utils/keyboard_layouts.py`)
 
 Layout files map ASCII characters to USB HID scancodes. `en_GB`, `en_US`, and `pl_PL` are supported. The GUI auto-detects from `QLocale` on first run.
@@ -122,6 +156,18 @@ All GUI tests inherit from `KVMTestBase` (defined in `tests/kvm/test_kvm_base.py
 1. Mocks all PyQt5 widgets and `QApplication` before any import
 2. Imports `kvm_serial.kvm` inside `setUp()` *after* patches are started
 3. Removes tested modules from `sys.modules` in `tearDown()`
+
+Sidecar tests must cover:
+
+- letterboxed/scaled coordinate mapping and crop bounds
+- provider request construction with real image bytes
+- multi-image conversation retention, ordering, and deletion
+- focus/HID gating and modifier release
+- cancellation and visible provider errors
+
+Mock provider calls in automated tests. Do not claim capture resolution,
+frame rate, mouse mapping, modifier handling, reconnect behavior, or cloud
+vision support without the corresponding hardware or approved live test.
 
 Test mixins (`KVMTestMixins`) provide domain helpers: `SerialTestMixin.create_mock_serial_ports()`, `VideoTestMixin.create_mock_cameras()`, etc.
 
