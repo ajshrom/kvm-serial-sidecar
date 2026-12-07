@@ -71,6 +71,23 @@ def test_conversation_caps_number_of_images():
     assert [message.text for message in conversation.messages] == ["capture-1", "capture-2"]
 
 
+def test_conversation_reorders_and_deletes_capture_messages():
+    conversation = Conversation()
+    conversation.add_user("capture-a", b"a")
+    conversation.add_user("between")
+    conversation.add_user("capture-b", b"b")
+    conversation.add_user("capture-c", b"c")
+
+    conversation.move_image(3, -1)
+    conversation.delete_image(0)
+
+    assert [(message.text, message.image_png) for message in conversation.messages] == [
+        ("between", None),
+        ("capture-c", b"c"),
+        ("capture-b", b"b"),
+    ]
+
+
 def test_conversation_bounds_messages_and_text():
     conversation = Conversation(max_messages=3, max_text_characters=7)
     conversation.add_user("12345")

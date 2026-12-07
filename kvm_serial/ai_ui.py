@@ -1,16 +1,17 @@
 """Qt sidebar and background worker for explicit cloud vision requests."""
 
-import html
 from typing import Callable, Optional
 
-from PyQt5.QtCore import QThread, QUrl, pyqtSignal
-from PyQt5.QtGui import QImage, QTextCursor, QTextDocument, QTextImageFormat
+from PyQt5.QtCore import QEvent, QThread, Qt, pyqtSignal
+from PyQt5.QtGui import QFont, QImage, QKeySequence, QPixmap
 from PyQt5.QtWidgets import (
+    QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
-    QTextBrowser,
+    QScrollArea,
+    QShortcut,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -66,6 +67,7 @@ class AISidebar(QWidget):
         self.conversation = Conversation(system_prompt=config["system_prompt"])
         self.worker: Optional[AIWorker] = None
         self.response_text = ""
+        self.chat_font_size = 11
         self.setMinimumWidth(320)
 
         layout = QVBoxLayout(self)
@@ -81,13 +83,18 @@ class AISidebar(QWidget):
         self.system_prompt.textChanged.connect(self._save_system_prompt)
         layout.addWidget(self.system_prompt)
 
-        self.response = QTextBrowser(self)
-        self.response.setOpenExternalLinks(False)
-        self.response.setOpenLinks(False)
-        self.response.setPlaceholderText(
-            "Captured images and conversation messages will appear here."
-        )
-        layout.addWidget(self.response, 1)
+        self.chat_scroll = QScrollArea(self)
+        self.chat_scroll.setWidgetResizable(True)
+        self.chat_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.chat_container = QWidget(self.chat_scroll)
+        self.chat_layout = QVBoxLayout(self.chat_container)
+        self.chat_layout.setContentsMargins(0, 0, 0, 0)
+        self.chat_layout.setSpacing(8)
+        self.chat_layout.addStretch()
+        self.chat_scroll.setWidget(self.chat_container)
+        self.chat_scroll.installEventFilter(self)
+        self.chat_scroll.viewport().installEventFilter(self)
+        layout.addWidget(self.chat_scroll, 1)
 
         self.prompt = QTextEdit(self)
         self.prompt.setPlaceholderText("Ask a follow-up question...")
@@ -125,6 +132,7 @@ class AISidebar(QWidget):
                 self,
             )
         )
+        self._install_zoom_shortcuts()
 
     def _default_provider(self):
         return OpenAICompatibleProvider(AIProviderConfig.from_environment())
@@ -205,7 +213,7 @@ class AISidebar(QWidget):
         if self.worker is not None and self.worker.isRunning():
             self.worker.requestInterruption()
         self.conversation.clear()
-        self.response.clear()
+        self._render_chat()
         self.prompt.clear()
         self.response_text = ""
         self.status.setText("New conversation. No history is retained.")
@@ -219,39 +227,118 @@ class AISidebar(QWidget):
             self.status.setText(f"Could not save local system prompt: {e}")
 
     def _render_chat(self, pending_response: str = ""):
-        self.response.clear()
-        cursor = self.response.textCursor()
-        document = self.response.document()
-
+        self._clear_chat_layout()
         for index, message in enumerate(self.conversation.messages):
-            label = "You" if message.role == "user" else "Assistant"
-            cursor.insertHtml(
-                f"<p><b>{html.escape(label)}</b>"
-                f"<br>{html.escape(message.text).replace(chr(10), '<br>')}</p>"
-            )
-            if message.image_png is not None:
-                resource_name = QUrl(f"sidecar://capture/{index}")
-                image = QImage.fromData(message.image_png)
-                document.addResource(
-                    QTextDocument.ResourceType.ImageResource,
-                    resource_name,
-                    image,
-                )
-                image_format = QTextImageFormat()
-                image_format.setName(resource_name.toString())
-                display_width = min(420, image.width()) if not image.isNull() else 420
-                image_format.setWidth(display_width)
-                if not image.isNull() and image.width() > 0:
-                    image_format.setHeight(display_width * image.height() / image.width())
-                cursor.insertBlock()
-                cursor.insertImage(image_format)
-                cursor.insertBlock()
+            self.chat_layout.addWidget(self._create_message_card(index, message))
 
         if pending_response:
-            cursor.insertHtml(
-                "<p><b>Assistant</b><br>"
-                f"{html.escape(pending_response).replace(chr(10), '<br>')}</p>"
+            self.chat_layout.addWidget(
+                self._create_text_card("Assistant", pending_response, image=None)
             )
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        self.response.setTextCursor(cursor)
-        self.response.ensureCursorVisible()
+        self.chat_layout.addStretch()
+        self.chat_scroll.verticalScrollBar().setValue(
+            self.chat_scroll.verticalScrollBar().maximum()
+        )
+
+    def _clear_chat_layout(self):
+        while self.chat_layout.count():
+            item = self.chat_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+
+    def _create_message_card(self, index, message):
+        image = QImage.fromData(message.image_png) if message.image_png else None
+        card = self._create_text_card(
+            "You" if message.role == "user" else "Assistant",
+            message.text,
+            image,
+        )
+        if image is not None:
+            actions = QHBoxLayout()
+            up_button = QPushButton("Move up", card)
+            up_button.clicked.connect(lambda _checked=False, i=index: self._move_image(i, -1))
+            down_button = QPushButton("Move down", card)
+            down_button.clicked.connect(lambda _checked=False, i=index: self._move_image(i, 1))
+            delete_button = QPushButton("Delete", card)
+            delete_button.clicked.connect(lambda _checked=False, i=index: self._delete_image(i))
+            actions.addWidget(up_button)
+            actions.addWidget(down_button)
+            actions.addStretch()
+            actions.addWidget(delete_button)
+            card.layout().addLayout(actions)
+        return card
+
+    def _create_text_card(self, label: str, text: str, image):
+        card = QFrame(self.chat_container)
+        card.setFrameShape(QFrame.Shape.StyledPanel)
+        layout = QVBoxLayout(card)
+        author = QLabel(label, card)
+        author.setStyleSheet("font-weight: 600;")
+        layout.addWidget(author)
+        if text:
+            body = QLabel(text, card)
+            body.setWordWrap(True)
+            body.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            body.setTextFormat(Qt.PlainText)
+            layout.addWidget(body)
+        if image is not None and not image.isNull():
+            preview = QLabel(card)
+            pixmap = QPixmap.fromImage(image).scaledToWidth(
+                360,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+            preview.setPixmap(pixmap)
+            preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            layout.addWidget(preview)
+        self._apply_chat_font(card)
+        return card
+
+    def _move_image(self, message_index: int, direction: int):
+        if self.worker is not None and self.worker.isRunning():
+            return
+        self.conversation.move_image(message_index, direction)
+        self._render_chat()
+        self.status.setText("Capture order updated. It has not been transmitted.")
+
+    def _delete_image(self, message_index: int):
+        if self.worker is not None and self.worker.isRunning():
+            return
+        self.conversation.delete_image(message_index)
+        self._render_chat()
+        self.status.setText("Capture deleted from the pending conversation.")
+
+    def _install_zoom_shortcuts(self):
+        for sequence in ("Ctrl++", "Ctrl+="):
+            shortcut = QShortcut(QKeySequence(sequence), self)
+            shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+            shortcut.activated.connect(lambda delta=1: self._change_chat_font(delta))
+        shortcut = QShortcut(QKeySequence("Ctrl+-"), self)
+        shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        shortcut.activated.connect(lambda: self._change_chat_font(-1))
+
+    def eventFilter(self, watched, event):
+        if (
+            event.type() == QEvent.Type.Wheel
+            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+        ):
+            self._change_chat_font(1 if event.angleDelta().y() > 0 else -1)
+            event.accept()
+            return True
+        return False
+
+    def _change_chat_font(self, delta: int):
+        self.chat_font_size = min(24, max(9, self.chat_font_size + delta))
+        self._apply_chat_font(self.chat_container)
+        self._apply_chat_font(self.prompt)
+        self._apply_chat_font(self.system_prompt)
+        self.status.setText(f"Chat font size: {self.chat_font_size} pt")
+
+    def _apply_chat_font(self, widget):
+        font = widget.font() or QFont()
+        font.setPointSize(self.chat_font_size)
+        widget.setFont(font)
+        for child in widget.findChildren(QLabel):
+            child_font = child.font()
+            child_font.setPointSize(self.chat_font_size)
+            child.setFont(child_font)

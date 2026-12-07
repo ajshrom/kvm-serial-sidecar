@@ -95,6 +95,34 @@ class Conversation:
     def clear(self):
         self.messages.clear()
 
+    def image_indexes(self) -> list[int]:
+        return [
+            index for index, message in enumerate(self.messages) if message.image_png is not None
+        ]
+
+    def delete_image(self, message_index: int):
+        if not 0 <= message_index < len(self.messages):
+            raise IndexError(message_index)
+        if self.messages[message_index].image_png is None:
+            raise ValueError("The selected conversation message is not an image capture")
+        self.messages.pop(message_index)
+
+    def move_image(self, message_index: int, direction: int):
+        indexes = self.image_indexes()
+        if message_index not in indexes:
+            raise ValueError("The selected conversation message is not an image capture")
+        if direction not in (-1, 1):
+            raise ValueError("Image movement direction must be -1 or 1")
+        position = indexes.index(message_index)
+        target_position = position + direction
+        if not 0 <= target_position < len(indexes):
+            return
+        target_index = indexes[target_position]
+        self.messages[message_index], self.messages[target_index] = (
+            self.messages[target_index],
+            self.messages[message_index],
+        )
+
     def _bound(self):
         if len(self.messages) > self.max_messages:
             self.messages = self.messages[-self.max_messages :]

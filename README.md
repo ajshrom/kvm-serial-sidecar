@@ -82,10 +82,16 @@ Launch the sidecar-enabled checkout from its root:
 
 Use **Ctrl+Alt+C** to capture the full frame or **Ctrl+Alt+R** to select a
 rectangle. Captures appear inline in the conversation rather than as a
-separate retained preview. Edit the locally saved system prompt at the top of
-the pane, add follow-up text at the bottom, and press **Send to Cloud**.
+separate retained preview. Each pending capture has **Move up**, **Move down**,
+and **Delete** controls so its order and inclusion can be changed before
+sending. Edit the locally saved system prompt at the top of the pane, add
+follow-up text at the bottom, and press **Send to Cloud**.
 Subsequent messages include earlier captured images from the session, subject
 to a bounded in-memory history.
+
+Use **Ctrl++**, **Ctrl+-**, or **Ctrl+mouse wheel** while in the sidebar to
+change the chat font size. The pane starts at 400 pixels wide, and the KVM
+window starts at 95% of the host monitor's available size.
 
 When leaving the target video area, mouse forwarding is parked so the target
 cursor stays where it was. **Ctrl+Alt+A** parks it explicitly

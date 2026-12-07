@@ -170,6 +170,14 @@ included in the inline capture. Captures remain in bounded in-memory
 conversation history until the conversation is cleared or the application
 exits; they are not uploaded automatically.
 
+Captured images have inline move and delete controls while they remain pending
+in the chat. The current conversation order is the order sent in the next
+cloud request.
+
+The AI pane starts at 400 pixels wide. Its chat font can be changed with
+`Ctrl++`, `Ctrl+-`, or `Ctrl` plus the mouse wheel. The initial application
+window is centered at 95% of the host monitor's available dimensions.
+
 When the host pointer leaves the video view, target mouse forwarding is parked.
 `Ctrl+Alt+A` performs the same operation explicitly (`Ctrl+Alt+M` is retained as
 an alias). The target cursor remains

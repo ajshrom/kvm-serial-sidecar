@@ -35,6 +35,26 @@ class TestKVMInitialization(
         self.assertEqual(app.video_var, -1)
         self.assertFalse(app.mouse_var)
 
+    def test_window_uses_ninety_five_percent_of_host_screen(self):
+        geometry = MagicMock()
+        geometry.x.return_value = 100
+        geometry.y.return_value = 50
+        geometry.width.return_value = 2000
+        geometry.height.return_value = 1200
+        self.kvm_module.QApplication.primaryScreen.return_value.availableGeometry.return_value = (
+            geometry
+        )
+
+        app = self.create_kvm_app()
+
+        app.setGeometry.assert_called_once_with(150, 80, 1900, 1140)
+        self.assertEqual(app.window_default_width, 1900)
+        self.assertEqual(app.window_default_height, 1140)
+        app.content_splitter.setSizes.assert_called_with([1500, 400])
+        app.content_splitter.splitterMoved.connect.assert_called_with(
+            app._on_content_splitter_moved
+        )
+
     def test_menu_creation_logic(self):
         """Test that menu creation logic is called properly."""
         from kvm_serial.kvm import KVMQtGui

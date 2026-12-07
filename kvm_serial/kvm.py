@@ -119,6 +119,8 @@ class VideoGraphicsView(QGraphicsView):
             return
 
         self.setFocus()
+        if self.main_window:
+            self.main_window.keyboard_var = True
         self.mousePressed.emit(scene_pos.x(), scene_pos.y(), event.button(), True)
         return super().mousePressEvent(event)
 
@@ -133,6 +135,17 @@ class VideoGraphicsView(QGraphicsView):
             return
         self.mouseReleased.emit(scene_pos.x(), scene_pos.y(), event.button(), False)
         return super().mouseReleaseEvent(event)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if self.selection_active:
+            event.ignore()
+            return
+        self.setFocus()
+        if self.main_window:
+            self.main_window.keyboard_var = True
+        scene_pos = self.mapToScene(event.pos())
+        self.mousePressed.emit(scene_pos.x(), scene_pos.y(), event.button(), True)
+        return super().mouseDoubleClickEvent(event)
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         scene_pos = self.mapToScene(event.pos())
@@ -156,8 +169,8 @@ class VideoGraphicsView(QGraphicsView):
         self.selection_item.setVisible(False)
         self.unsetCursor()
 
-    def show_parked_marker(self, x: float, y: float):
-        self.parked_marker.setRect(x - 20, y - 20, 40, 40)
+    def show_parked_marker(self, x: float, y: float, radius: float):
+        self.parked_marker.setRect(x - radius, y - radius, radius * 2, radius * 2)
         self.parked_marker.setVisible(True)
 
     def hide_parked_marker(self):
@@ -197,6 +210,7 @@ class VideoGraphicsView(QGraphicsView):
     def leaveEvent(self, event: QEvent) -> None:
         if self.main_window:
             self.main_window._suspend_mouse_passthrough()
+            self.main_window.mouse_reconnect_armed = True
         super().leaveEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
@@ -208,12 +222,14 @@ class VideoGraphicsView(QGraphicsView):
             return
         # Let the main window handle the key event first
         if self.main_window:
+            self.main_window.keyboard_var = True
             self.main_window.keyPressEvent(event)
         # Prevent Qt from using arrow keys for scrolling
         event.accept()
 
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         if self.main_window:
+            self.main_window.keyboard_var = True
             self.main_window.keyReleaseEvent(event)
         event.accept()
 
@@ -312,8 +328,9 @@ class KVMQtGui(QMainWindow):
         self.capture_attachment = None
         self.mouse_var = False
         self.mouse_passthrough_suspended = False
+        self.mouse_reconnect_armed = False
         self.mouse_parked_position: Optional[tuple[float, float]] = None
-        self.mouse_reconnect_radius = 64.0
+        self.mouse_reconnect_radius = 24.0
 
         # Perform initialisation
         self.__init_window()
@@ -329,9 +346,28 @@ class KVMQtGui(QMainWindow):
         self.setMinimumSize(
             self.window_min_width, self.window_min_height + self.status_bar_default_height
         )
-        self.resize(
-            self.window_default_width, self.window_default_height + self.status_bar_default_height
-        )
+        screen = QApplication.primaryScreen()
+        geometry = screen.availableGeometry() if screen is not None else None
+        screen_width = geometry.width() if geometry is not None else 0
+        screen_height = geometry.height() if geometry is not None else 0
+        if (
+            isinstance(screen_width, int)
+            and isinstance(screen_height, int)
+            and (screen_width > 0 and screen_height > 0)
+        ):
+            self.window_default_width = int(screen_width * 0.95)
+            self.window_default_height = int(screen_height * 0.95)
+            self.setGeometry(
+                geometry.x() + int((screen_width - self.window_default_width) / 2),
+                geometry.y() + int((screen_height - self.window_default_height) / 2),
+                self.window_default_width,
+                self.window_default_height,
+            )
+        else:
+            self.resize(
+                self.window_default_width,
+                self.window_default_height + self.status_bar_default_height,
+            )
 
         # Set up main layout
         self.main_layout = QVBoxLayout()
@@ -339,6 +375,7 @@ class KVMQtGui(QMainWindow):
         self.main_layout.setSpacing(0)
         self.content_splitter = QSplitter(Qt.Orientation.Horizontal)
         self.main_layout.addWidget(self.content_splitter, 1)
+        self.content_splitter.splitterMoved.connect(self._on_content_splitter_moved)
 
         # Create central widget to hold layout
         self.central_widget = QWidget()
@@ -587,6 +624,7 @@ class KVMQtGui(QMainWindow):
         self.content_splitter.addWidget(self.ai_sidebar)
         self.content_splitter.setStretchFactor(0, 4)
         self.content_splitter.setStretchFactor(1, 1)
+        self.content_splitter.setSizes([max(self.window_default_width - 400, 1), 400])
 
         application = QApplication.instance()
         if application is not None:
@@ -861,8 +899,6 @@ class KVMQtGui(QMainWindow):
         self._suspend_mouse_passthrough()
         self.video_view.setFocus()
         self.keyboard_var = False
-        if self.keyboard_op:
-            self.keyboard_op.release_all()
         logging.info("Capture region selection started; target HID input suspended")
 
     def _capture_selected_region(self, x1, y1, x2, y2):
@@ -911,6 +947,10 @@ class KVMQtGui(QMainWindow):
             self.ai_sidebar.prompt.setFocus()
         else:
             self.video_view.setFocus()
+        QTimer.singleShot(0, self._apply_scale_mode)
+
+    def _on_content_splitter_moved(self, _position: int, _index: int):
+        self._apply_scale_mode()
 
     def _on_application_focus_changed(self, _old, new):
         if new is None or not hasattr(self, "ai_sidebar"):
@@ -1236,6 +1276,16 @@ class KVMQtGui(QMainWindow):
                 # Initialise keyboard and mouse operations
                 self.keyboard_op = QtOp(self.serial_port, layout=self.keyboard_layout_var)
                 self.mouse_op = MouseOp(self.serial_port)
+                # USB HID state is device-side and can survive application
+                # restarts. Clear stale modifiers and buttons before accepting
+                # any events from the fresh session.
+                self.keyboard_op.release_all()
+                for button in (
+                    MouseButton.LEFT,
+                    MouseButton.MIDDLE,
+                    MouseButton.RIGHT,
+                ):
+                    self.mouse_op.on_click(0, 0, button, False)
                 logging.info("Initialised keyboard and mouse operations")
 
             except Exception as e:
@@ -1305,6 +1355,8 @@ class KVMQtGui(QMainWindow):
         """
         if self.serial_port is not None:
             try:
+                if self.keyboard_op:
+                    self.keyboard_op.release_all()
                 self.serial_port.close()
                 logging.info("Closed serial port connection")
             except Exception as e:
@@ -1935,8 +1987,12 @@ class KVMQtGui(QMainWindow):
                 return False
             parked_x, parked_y = self.mouse_parked_position
             if math.hypot(x - parked_x, y - parked_y) > self.mouse_reconnect_radius:
+                self.mouse_reconnect_armed = True
+                return False
+            if not self.mouse_reconnect_armed:
                 return False
             self.mouse_passthrough_suspended = False
+            self.mouse_reconnect_armed = False
             self.video_view.hide_parked_marker()
             self.status_mouse_label.setText("Mouse: Reconnected")
 
@@ -1968,10 +2024,17 @@ class KVMQtGui(QMainWindow):
                 logging.error(f"{self.pos_x}, {self.pos_y}, {camera_width}, {camera_height}")
 
     def _suspend_mouse_passthrough(self):
+        if self.keyboard_op:
+            self.keyboard_op.release_all()
         if not self.mouse_passthrough_suspended and self.mouse_var:
             self.mouse_parked_position = (float(self.pos_x), float(self.pos_y))
             self.mouse_passthrough_suspended = True
-            self.video_view.show_parked_marker(self.pos_x, self.pos_y)
+            self.mouse_reconnect_armed = False
+            self.video_view.show_parked_marker(
+                self.pos_x,
+                self.pos_y,
+                self.mouse_reconnect_radius,
+            )
             if self.mouse_op:
                 for button in (
                     MouseButton.LEFT,
@@ -1979,8 +2042,6 @@ class KVMQtGui(QMainWindow):
                     MouseButton.RIGHT,
                 ):
                     self.mouse_op.on_click(self.pos_x, self.pos_y, button, False)
-            if self.keyboard_op:
-                self.keyboard_op.release_all()
             self.status_mouse_label.setText(
                 f"Mouse: Parked at {self.pos_x},{self.pos_y}; reconnect nearby"
             )

@@ -87,6 +87,7 @@ class KVMTestBase(unittest.TestCase):
             "setMinimumSize",
             "resize",
             "setCentralWidget",
+            "setGeometry",
             "setFocusPolicy",
             "menuBar",
             "setStatusBar",

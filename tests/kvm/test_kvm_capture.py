@@ -90,14 +90,32 @@ class TestKVMCapture(KVMTestBase):
 
         self.assertTrue(app.mouse_passthrough_suspended)
         app.mouse_op.on_click.assert_any_call(100, 200, ANY, False)
+        app.video_view.show_parked_marker.assert_called_with(
+            100,
+            200,
+            app.mouse_reconnect_radius,
+        )
 
-        app._on_mouse_move(300, 500)
+        app._on_mouse_move(105, 205)
+        self.assertTrue(app.mouse_passthrough_suspended)
+        app.mouse_op.on_move.assert_not_called()
+
+        app._on_mouse_move(200, 300)
         self.assertTrue(app.mouse_passthrough_suspended)
         app.mouse_op.on_move.assert_not_called()
 
         app._on_mouse_move(110, 210)
         self.assertFalse(app.mouse_passthrough_suspended)
         app.mouse_op.on_move.assert_called_once()
+
+    def test_repeated_parking_still_releases_target_modifiers(self):
+        app = self.create_kvm_app()
+        app.keyboard_op = MagicMock()
+        app.mouse_passthrough_suspended = True
+
+        app._suspend_mouse_passthrough()
+
+        app.keyboard_op.release_all.assert_called_once()
 
     def test_click_and_wheel_are_ignored_while_mouse_is_parked(self):
         app = self.create_kvm_app()

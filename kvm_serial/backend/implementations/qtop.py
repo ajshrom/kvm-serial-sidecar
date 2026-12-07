@@ -4,6 +4,7 @@ import logging
 from typing import cast
 from kvm_serial.utils import ascii_to_scancode, merge_scancodes
 from .baseop import BaseOp
+from serial import SerialException
 
 from PyQt5.QtCore import Qt
 from PyQt5.QtGui import QKeyEvent
@@ -213,4 +214,12 @@ class QtOp(BaseOp):
     def release_all(self):
         """Release every modifier and key, including after a keyboard focus transition."""
         self.modifier_map.clear()
-        self.hid_serial_out.send_scancode(bytes(8))
+        try:
+            self._send_release()
+        except SerialException as e:
+            logger.warning("Could not release target keys: %s", e)
+
+    def _send_release(self):
+        port = getattr(self, "serial_port", None)
+        if port is None or getattr(port, "is_open", True):
+            self.hid_serial_out.send_scancode(bytes(8))
