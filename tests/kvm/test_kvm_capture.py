@@ -1,6 +1,8 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from kvm_serial.capture import CaptureRegion
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QKeyEvent
 from test_kvm_base import KVMTestBase
 
 
@@ -51,3 +53,74 @@ class TestKVMCapture(KVMTestBase):
             CaptureRegion(x=100, y=200, width=401, height=701),
         )
         app._end_capture_selection.assert_called_once()
+
+    def test_capture_hotkeys_are_registered(self):
+        app = self.create_kvm_app()
+
+        app.capture_action.setShortcut.assert_any_call("Ctrl+Alt+C")
+        app.select_region_action.setShortcut.assert_any_call("Ctrl+Alt+R")
+        app.release_mouse_action.setShortcuts.assert_called_once_with(["Ctrl+Alt+A", "Ctrl+Alt+M"])
+
+    def test_capture_hotkey_is_not_forwarded_to_target(self):
+        app = self.create_kvm_app()
+        app.keyboard_var = True
+        app.keyboard_op = MagicMock()
+        app._capture_full_frame = MagicMock()
+        event = MagicMock(spec=QKeyEvent)
+        event.key.return_value = Qt.Key.Key_C
+        event.modifiers.return_value = (
+            Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+        )
+
+        app.keyPressEvent(event)
+
+        app._capture_full_frame.assert_called_once()
+        app.keyboard_op.parse_key.assert_not_called()
+        event.accept.assert_called_once()
+
+    def test_mouse_reconnects_only_near_parked_position(self):
+        app = self.create_kvm_app()
+        app.mouse_op = MagicMock()
+        app._camera_resolution = MagicMock(return_value=(1920, 1080))
+        app.mouse_var = True
+        app.pos_x = 100
+        app.pos_y = 200
+
+        app._suspend_mouse_passthrough()
+
+        self.assertTrue(app.mouse_passthrough_suspended)
+        app.mouse_op.on_click.assert_any_call(100, 200, ANY, False)
+
+        app._on_mouse_move(300, 500)
+        self.assertTrue(app.mouse_passthrough_suspended)
+        app.mouse_op.on_move.assert_not_called()
+
+        app._on_mouse_move(110, 210)
+        self.assertFalse(app.mouse_passthrough_suspended)
+        app.mouse_op.on_move.assert_called_once()
+
+    def test_click_and_wheel_are_ignored_while_mouse_is_parked(self):
+        app = self.create_kvm_app()
+        app.mouse_op = MagicMock()
+        app.mouse_passthrough_suspended = True
+        event = MagicMock()
+
+        app._on_mouse_click(100, 100, "LEFT", True)
+        app.wheelEvent(event)
+
+        app.mouse_op.on_click.assert_not_called()
+        app.mouse_op.on_scroll.assert_not_called()
+        event.ignore.assert_called_once()
+
+    def test_out_of_bounds_scene_point_does_not_replace_last_target_position(self):
+        app = self.create_kvm_app()
+        app.mouse_op = MagicMock()
+        app._camera_resolution = MagicMock(return_value=(1920, 1080))
+        app.pos_x = 900
+        app.pos_y = 500
+        app.mouse_var = True
+
+        app._on_mouse_move(700, -120)
+
+        self.assertEqual((app.pos_x, app.pos_y), (900, 500))
+        app.mouse_op.on_move.assert_not_called()

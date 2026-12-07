@@ -76,17 +76,15 @@ class ConversationMessage:
 
 @dataclass
 class Conversation:
-    """Bounded in-memory chat state with at most one attached image."""
+    """Bounded in-memory chat state retaining multiple captured images."""
 
-    max_messages: int = 30
-    max_text_characters: int = 50_000
+    system_prompt: str = ""
+    max_messages: int = 60
+    max_text_characters: int = 100_000
+    max_images: int = 16
     messages: list[ConversationMessage] = field(default_factory=list)
 
     def add_user(self, text: str, image_png: Optional[bytes] = None):
-        if image_png is not None:
-            self.messages = [
-                ConversationMessage(message.role, message.text) for message in self.messages
-            ]
         self.messages.append(ConversationMessage("user", text.strip(), image_png))
         self._bound()
 
@@ -105,9 +103,16 @@ class Conversation:
             and sum(len(message.text) for message in self.messages) > self.max_text_characters
         ):
             self.messages.pop(0)
+        while sum(message.image_png is not None for message in self.messages) > self.max_images:
+            for index, message in enumerate(self.messages):
+                if message.image_png is not None:
+                    self.messages.pop(index)
+                    break
 
     def api_messages(self) -> list[dict]:
         result = []
+        if self.system_prompt.strip():
+            result.append({"role": "system", "content": self.system_prompt.strip()})
         for message in self.messages:
             if message.image_png is None:
                 result.append({"role": message.role, "content": message.text})

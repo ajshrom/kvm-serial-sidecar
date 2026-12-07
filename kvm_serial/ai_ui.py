@@ -1,12 +1,11 @@
 """Qt sidebar and background worker for explicit cloud vision requests."""
 
+import html
 from typing import Callable, Optional
 
-from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtGui import QPixmap
+from PyQt5.QtCore import QThread, QUrl, pyqtSignal
+from PyQt5.QtGui import QImage, QTextCursor, QTextDocument, QTextImageFormat
 from PyQt5.QtWidgets import (
-    QCheckBox,
-    QComboBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -23,6 +22,7 @@ from kvm_serial.ai import (
     Conversation,
     OpenAICompatibleProvider,
 )
+from kvm_serial.ai_config import load_ai_config, save_ai_config
 from kvm_serial.capture import CaptureAttachment
 
 
@@ -54,13 +54,6 @@ class AIWorker(QThread):
 
 
 class AISidebar(QWidget):
-    QUICK_PROMPTS = {
-        "Custom question": "",
-        "Explain": "Explain what is visible and highlight anything important.",
-        "Troubleshoot": "Identify the likely problem and suggest safe diagnostic steps.",
-        "Suggest next steps": "Suggest clear next steps based only on the visible evidence.",
-    }
-
     def __init__(
         self,
         parent=None,
@@ -68,8 +61,9 @@ class AISidebar(QWidget):
     ):
         super().__init__(parent)
         self.provider_factory = provider_factory or self._default_provider
-        self.conversation = Conversation()
-        self.attachment: Optional[CaptureAttachment] = None
+        config = load_ai_config()
+        save_ai_config(config["system_prompt"])
+        self.conversation = Conversation(system_prompt=config["system_prompt"])
         self.worker: Optional[AIWorker] = None
         self.response_text = ""
         self.setMinimumWidth(320)
@@ -80,27 +74,24 @@ class AISidebar(QWidget):
         header.setStyleSheet("font-weight: 600; font-size: 16px;")
         layout.addWidget(header)
 
-        self.capture_preview = QLabel("No capture attached", self)
-        self.capture_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.capture_preview.setMinimumHeight(140)
-        self.capture_preview.setStyleSheet("border: 1px solid palette(mid); background: black;")
-        layout.addWidget(self.capture_preview)
+        layout.addWidget(QLabel("System prompt (saved locally)", self))
+        self.system_prompt = QTextEdit(self)
+        self.system_prompt.setMaximumHeight(120)
+        self.system_prompt.setPlainText(config["system_prompt"])
+        self.system_prompt.textChanged.connect(self._save_system_prompt)
+        layout.addWidget(self.system_prompt)
 
-        self.capture_status = QLabel("Capture only an explicitly selected image.", self)
-        self.capture_status.setWordWrap(True)
-        layout.addWidget(self.capture_status)
-
-        self.include_capture = QCheckBox("Include this capture on the next send", self)
-        self.include_capture.setEnabled(False)
-        layout.addWidget(self.include_capture)
-
-        self.quick_prompt = QComboBox(self)
-        self.quick_prompt.addItems(list(self.QUICK_PROMPTS))
-        layout.addWidget(self.quick_prompt)
+        self.response = QTextBrowser(self)
+        self.response.setOpenExternalLinks(False)
+        self.response.setOpenLinks(False)
+        self.response.setPlaceholderText(
+            "Captured images and conversation messages will appear here."
+        )
+        layout.addWidget(self.response, 1)
 
         self.prompt = QTextEdit(self)
-        self.prompt.setPlaceholderText("Ask a question about the selected capture...")
-        self.prompt.setMaximumHeight(120)
+        self.prompt.setPlaceholderText("Ask a follow-up question...")
+        self.prompt.setMaximumHeight(100)
         layout.addWidget(self.prompt)
 
         self.send_button = QPushButton("Send to Cloud", self)
@@ -113,13 +104,9 @@ class AISidebar(QWidget):
         controls.addWidget(self.cancel_button)
         layout.addLayout(controls)
 
-        self.response = QTextBrowser(self)
-        self.response.setOpenExternalLinks(False)
-        self.response.setOpenLinks(False)
-        self.response.setPlaceholderText("The streamed model response will appear here.")
-        layout.addWidget(self.response, 1)
-
-        self.status = QLabel("Nothing has been transmitted.", self)
+        self.status = QLabel(
+            "Captures and messages remain local until Send to Cloud is pressed.", self
+        )
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
 
@@ -143,52 +130,36 @@ class AISidebar(QWidget):
         return OpenAICompatibleProvider(AIProviderConfig.from_environment())
 
     def set_attachment(self, attachment: CaptureAttachment):
-        self.attachment = attachment
-        preview = attachment.image.scaled(
-            520,
-            180,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
+        capture_time = attachment.captured_at.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
+        self.conversation.add_user(
+            f"Captured image ({attachment.image.width()}x{attachment.image.height()}) "
+            f"at {capture_time}.",
+            attachment.to_png_bytes(),
         )
-        self.capture_preview.setPixmap(preview)
-        self.capture_status.setText(
-            "Captured "
-            f"{attachment.captured_at.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')} "
-            f"at {attachment.image.width()}x{attachment.image.height()} pixels. "
-            "The image is local until Send is pressed."
-        )
-        self.include_capture.setEnabled(True)
-        self.include_capture.setChecked(True)
+        self._render_chat()
+        self.status.setText("Capture added inline. It has not been transmitted.")
 
     def submit(self):
         prompt = self.prompt.toPlainText().strip()
-        quick_prompt = self.QUICK_PROMPTS[self.quick_prompt.currentText()]
-        if quick_prompt:
-            prompt = f"{quick_prompt}\n\n{prompt}".strip()
-        if not prompt and not self.conversation.messages:
-            QMessageBox.warning(self, "AI", "Enter a question before sending.")
+        if not prompt:
+            QMessageBox.warning(self, "AI", "Enter a message before sending.")
             return
         if self.worker is not None and self.worker.isRunning():
             return
 
-        image_png = None
-        if self.attachment is not None and self.include_capture.isChecked():
-            try:
-                image_png = self.attachment.to_png_bytes()
-            except ValueError as e:
-                QMessageBox.warning(self, "AI", str(e))
-                return
-
-        self.conversation.add_user(prompt, image_png)
+        self.conversation.add_user(prompt)
+        self._save_system_prompt()
+        self._render_chat()
+        self.prompt.clear()
         try:
             provider = self.provider_factory()
         except AIProviderError as e:
             QMessageBox.warning(self, "AI Configuration", str(e))
             self.conversation.messages.pop()
+            self._render_chat()
             return
 
         self.response_text = ""
-        self.response.clear()
         self.worker = AIWorker(provider, self.conversation.api_messages())
         self.worker.chunk_received.connect(self._append_chunk)
         self.worker.request_completed.connect(self._completed)
@@ -198,16 +169,17 @@ class AISidebar(QWidget):
 
         self.send_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
-        self.include_capture.setChecked(False)
-        self.status.setText("Sending the explicitly selected image and prompt...")
+        self.status.setText("Sending the inline conversation and captured images...")
 
     def _append_chunk(self, chunk):
         self.response_text += chunk
-        self.response.setMarkdown(self.response_text)
+        self._render_chat(self.response_text)
 
     def _completed(self, text):
         if text:
             self.conversation.add_assistant(text)
+            self.response_text = ""
+            self._render_chat()
         self.status.setText("Response complete. Follow up, or attach a fresh capture.")
 
     def _failed(self, message):
@@ -226,13 +198,60 @@ class AISidebar(QWidget):
 
     def clear(self):
         self.prompt.clear()
-        self.response.clear()
         self.response_text = ""
-        self.status.setText("Editor and response cleared; conversation remains in memory.")
+        self.status.setText("Message editor cleared; conversation remains in memory.")
 
     def new_conversation(self):
         if self.worker is not None and self.worker.isRunning():
             self.worker.requestInterruption()
         self.conversation.clear()
-        self.clear()
+        self.response.clear()
+        self.prompt.clear()
+        self.response_text = ""
         self.status.setText("New conversation. No history is retained.")
+
+    def _save_system_prompt(self):
+        prompt = self.system_prompt.toPlainText()
+        self.conversation.system_prompt = prompt
+        try:
+            save_ai_config(prompt)
+        except OSError as e:
+            self.status.setText(f"Could not save local system prompt: {e}")
+
+    def _render_chat(self, pending_response: str = ""):
+        self.response.clear()
+        cursor = self.response.textCursor()
+        document = self.response.document()
+
+        for index, message in enumerate(self.conversation.messages):
+            label = "You" if message.role == "user" else "Assistant"
+            cursor.insertHtml(
+                f"<p><b>{html.escape(label)}</b>"
+                f"<br>{html.escape(message.text).replace(chr(10), '<br>')}</p>"
+            )
+            if message.image_png is not None:
+                resource_name = QUrl(f"sidecar://capture/{index}")
+                image = QImage.fromData(message.image_png)
+                document.addResource(
+                    QTextDocument.ResourceType.ImageResource,
+                    resource_name,
+                    image,
+                )
+                image_format = QTextImageFormat()
+                image_format.setName(resource_name.toString())
+                display_width = min(420, image.width()) if not image.isNull() else 420
+                image_format.setWidth(display_width)
+                if not image.isNull() and image.width() > 0:
+                    image_format.setHeight(display_width * image.height() / image.width())
+                cursor.insertBlock()
+                cursor.insertImage(image_format)
+                cursor.insertBlock()
+
+        if pending_response:
+            cursor.insertHtml(
+                "<p><b>Assistant</b><br>"
+                f"{html.escape(pending_response).replace(chr(10), '<br>')}</p>"
+            )
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.response.setTextCursor(cursor)
+        self.response.ensureCursorVisible()

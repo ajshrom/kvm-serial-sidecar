@@ -157,16 +157,24 @@ falls back to `video_view.grab()`.
 
 The Edit menu also provides:
 
-- **Capture Full Frame for AI**: captures the current native video frame and
-  opens an exact-pixel preview.
-- **Select Region for AI**: suspends target HID input and allows a rectangle to
-  be dragged over the KVM image. Escape cancels selection and releases capture.
+- **Capture Full Frame for AI** (`Ctrl+Alt+C`): captures the current native
+  video frame and appends it inline to the AI conversation.
+- **Select Region for AI** (`Ctrl+Alt+R`): suspends target HID input and allows
+  a rectangle to be dragged over the KVM image. Escape cancels selection and
+  releases capture.
 
 Selection coordinates are based on the native `QGraphicsScene` space, with
 clamping for source-frame pixel bounds. The selection overlay is hidden before
 the video item is rendered, so overlay pixels and other desktop UI are never
-included in the preview. Captures are retained in memory only until replaced
-or the application exits; they are not uploaded automatically.
+included in the inline capture. Captures remain in bounded in-memory
+conversation history until the conversation is cleared or the application
+exits; they are not uploaded automatically.
+
+When the host pointer leaves the video view, target mouse forwarding is parked.
+`Ctrl+Alt+A` performs the same operation explicitly (`Ctrl+Alt+M` is retained as
+an alias). The target cursor remains
+at its last position; forwarding resumes only when the host pointer returns
+within a small reconnect radius of that source-frame position.
 
 ## Linux Runtime Dependencies
 

@@ -23,6 +23,7 @@ uv.lock
 .env
 .env.*
 !.env.example
+.kvm-sidecar-config.json
 
 # MkDocs build output
 site/

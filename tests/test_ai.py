@@ -49,16 +49,26 @@ def test_dotenv_loads_missing_values_without_overriding_environment(tmp_path, mo
     assert os.environ["KVM_AI_API_KEY"] == "from-file"
 
 
-def test_conversation_keeps_only_latest_image():
-    conversation = Conversation()
+def test_conversation_keeps_multiple_images_and_system_prompt():
+    conversation = Conversation(system_prompt="Follow the task.")
     conversation.add_user("first", b"old-image")
     conversation.add_user("second", b"new-image")
 
     messages = conversation.api_messages()
 
-    assert messages[0] == {"role": "user", "content": "first"}
-    image = messages[1]["content"][1]["image_url"]["url"]
-    assert image.endswith(base64.b64encode(b"new-image").decode("ascii"))
+    assert messages[0] == {"role": "system", "content": "Follow the task."}
+    first_image = messages[1]["content"][1]["image_url"]["url"]
+    second_image = messages[2]["content"][1]["image_url"]["url"]
+    assert first_image.endswith(base64.b64encode(b"old-image").decode("ascii"))
+    assert second_image.endswith(base64.b64encode(b"new-image").decode("ascii"))
+
+
+def test_conversation_caps_number_of_images():
+    conversation = Conversation(max_images=2)
+    for index in range(3):
+        conversation.add_user(f"capture-{index}", str(index).encode())
+
+    assert [message.text for message in conversation.messages] == ["capture-1", "capture-2"]
 
 
 def test_conversation_bounds_messages_and_text():

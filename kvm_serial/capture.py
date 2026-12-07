@@ -5,9 +5,8 @@ from datetime import datetime, timezone
 import math
 from typing import Optional
 
-from PyQt5.QtCore import QBuffer, QIODevice, Qt
+from PyQt5.QtCore import QBuffer, QIODevice
 from PyQt5.QtGui import QPixmap
-from PyQt5.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 
 @dataclass(frozen=True)
@@ -91,49 +90,3 @@ def new_capture_attachment(
     return CaptureAttachment(
         image=image.copy(), region=region, captured_at=datetime.now(timezone.utc)
     )
-
-
-class CapturePreviewDialog(QDialog):
-    """Preview the exact pixels that a later cloud request would attach."""
-
-    def __init__(self, attachment: CaptureAttachment, parent=None):
-        super().__init__(parent)
-        self.attachment = attachment
-        self.setWindowTitle("Capture Preview")
-        self.setModal(False)
-
-        layout = QVBoxLayout(self)
-        image_label = QLabel(self)
-        preview = attachment.image.scaled(
-            960,
-            640,
-            aspectRatioMode=Qt.AspectRatioMode.KeepAspectRatio,
-            transformMode=Qt.TransformationMode.SmoothTransformation,
-        )
-        image_label.setPixmap(preview)
-        image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(image_label)
-
-        region = attachment.region
-        capture_type = "Full frame" if region is None else "Selected region"
-        size = f"{attachment.image.width()}x{attachment.image.height()}"
-        detail = QLabel(
-            f"{capture_type}: {size} pixels. "
-            f"Captured {attachment.captured_at.astimezone().strftime('%Y-%m-%d %H:%M:%S %Z')}",
-            self,
-        )
-        layout.addWidget(detail)
-
-        buttons = QHBoxLayout()
-        copy_button = QPushButton("Copy to Clipboard", self)
-        copy_button.clicked.connect(self._copy_to_clipboard)
-        close_button = QPushButton("Close", self)
-        close_button.clicked.connect(self.close)
-        buttons.addWidget(copy_button)
-        buttons.addWidget(close_button)
-        layout.addLayout(buttons)
-
-    def _copy_to_clipboard(self):
-        clipboard = QApplication.clipboard()
-        if clipboard is not None:
-            clipboard.setPixmap(self.attachment.image)

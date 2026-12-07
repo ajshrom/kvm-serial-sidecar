@@ -80,14 +80,23 @@ Launch the sidecar-enabled checkout from its root:
 ./scripts/run-sidecar.sh
 ```
 
-Use **Edit > Capture Full Frame for AI** or **Select Region for AI**, review the
-preview, enter a prompt, and then press **Send to Cloud**. Follow-up prompts
-reuse in-memory conversation history; select a fresh capture whenever the
-target display changes. **New Conversation** clears history. **Cancel** stops
-processing further streamed chunks and does not retry automatically.
+Use **Ctrl+Alt+C** to capture the full frame or **Ctrl+Alt+R** to select a
+rectangle. Captures appear inline in the conversation rather than as a
+separate retained preview. Edit the locally saved system prompt at the top of
+the pane, add follow-up text at the bottom, and press **Send to Cloud**.
+Subsequent messages include earlier captured images from the session, subject
+to a bounded in-memory history.
+
+When leaving the target video area, mouse forwarding is parked so the target
+cursor stays where it was. **Ctrl+Alt+A** parks it explicitly
+(`Ctrl+Alt+M` also works). Forwarding
+reconnects only when the host pointer returns near the parked target location.
+**New Conversation** clears chat history but retains the editable system prompt.
+**Cancel** stops processing further streamed chunks and does not retry
+automatically.
 
 Research mode is explicitly unavailable until a provider-supported search tool
-is configured. Responses are rendered as untrusted text/Markdown and are never
+is configured. Responses are rendered as untrusted text and are never
 executed or used to generate HID events.
 
 To roll back to the unchanged personal installation, continue using:

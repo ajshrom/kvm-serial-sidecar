@@ -56,7 +56,6 @@ from kvm_serial.backend.video import CameraProperties, enumerate_cameras, wait_f
 from kvm_serial.backend.implementations.qtop import QtOp
 from kvm_serial.backend.implementations.mouseop import MouseOp, MouseButton
 from kvm_serial.capture import (
-    CapturePreviewDialog,
     new_capture_attachment,
     normalize_capture_region,
 )
@@ -93,6 +92,16 @@ class VideoGraphicsView(QGraphicsView):
         )
         self.selection_item.setZValue(10)
         self.selection_item.setVisible(False)
+        self.parked_marker = self.scene().addEllipse(
+            0,
+            0,
+            40,
+            40,
+            QPen(QColor(255, 184, 28), 3),
+            QBrush(QColor(255, 184, 28, 36)),
+        )
+        self.parked_marker.setZValue(9)
+        self.parked_marker.setVisible(False)
 
         # Find and store reference to main window
         widget = self
@@ -147,6 +156,13 @@ class VideoGraphicsView(QGraphicsView):
         self.selection_item.setVisible(False)
         self.unsetCursor()
 
+    def show_parked_marker(self, x: float, y: float):
+        self.parked_marker.setRect(x - 20, y - 20, 40, 40)
+        self.parked_marker.setVisible(True)
+
+    def hide_parked_marker(self):
+        self.parked_marker.setVisible(False)
+
     def _emit_selection(self, start, end, finished: bool):
         values = (start.x(), start.y(), end.x(), end.y())
         left = min(start.x(), end.x())
@@ -177,6 +193,11 @@ class VideoGraphicsView(QGraphicsView):
             if self.main_window.keyboard_op:
                 self.main_window.keyboard_op.release_all()
         super().focusOutEvent(event)
+
+    def leaveEvent(self, event: QEvent) -> None:
+        if self.main_window:
+            self.main_window._suspend_mouse_passthrough()
+        super().leaveEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self.selection_active and event.key() == Qt.Key.Key_Escape:
@@ -289,7 +310,10 @@ class KVMQtGui(QMainWindow):
         # Initialise state variables
         self.baud_rate_var = self.baud_rates[3]  # Default to 9600
         self.capture_attachment = None
-        self.capture_preview_dialog = None
+        self.mouse_var = False
+        self.mouse_passthrough_suspended = False
+        self.mouse_parked_position: Optional[tuple[float, float]] = None
+        self.mouse_reconnect_radius = 64.0
 
         # Perform initialisation
         self.__init_window()
@@ -367,13 +391,20 @@ class KVMQtGui(QMainWindow):
         screenshot_action.triggered.connect(self._take_screenshot)
         edit_menu.addAction(screenshot_action)
 
-        capture_action = QAction("Capture Full Frame for AI", self)
-        capture_action.triggered.connect(self._capture_full_frame)
-        edit_menu.addAction(capture_action)
+        self.capture_action = QAction("Capture Full Frame for AI", self)
+        self.capture_action.setShortcut("Ctrl+Alt+C")
+        self.capture_action.triggered.connect(self._capture_full_frame)
+        edit_menu.addAction(self.capture_action)
 
-        select_region_action = QAction("Select Region for AI", self)
-        select_region_action.triggered.connect(self._start_capture_selection)
-        edit_menu.addAction(select_region_action)
+        self.select_region_action = QAction("Select Region for AI", self)
+        self.select_region_action.setShortcut("Ctrl+Alt+R")
+        self.select_region_action.triggered.connect(self._start_capture_selection)
+        edit_menu.addAction(self.select_region_action)
+
+        self.release_mouse_action = QAction("Park Target Mouse Cursor", self)
+        self.release_mouse_action.setShortcuts(["Ctrl+Alt+A", "Ctrl+Alt+M"])
+        self.release_mouse_action.triggered.connect(self._suspend_mouse_passthrough)
+        edit_menu.addAction(self.release_mouse_action)
 
         # Add CTRL+ALT+DEL action
         ctrl_alt_del_action = QAction("Send CTRL+ALT+DEL", self)
@@ -820,12 +851,14 @@ class KVMQtGui(QMainWindow):
         if pixmap is None or pixmap.isNull():
             QMessageBox.warning(self, "Capture", "No video frame available to capture.")
             return
+        self._suspend_mouse_passthrough()
         self._show_capture_preview(pixmap)
 
     def _start_capture_selection(self):
         if not hasattr(self, "video_view"):
             return
         self.video_view.start_selection()
+        self._suspend_mouse_passthrough()
         self.video_view.setFocus()
         self.keyboard_var = False
         if self.keyboard_op:
@@ -864,10 +897,6 @@ class KVMQtGui(QMainWindow):
     def _show_capture_preview(self, pixmap, region=None):
         self.capture_attachment = new_capture_attachment(pixmap, region)
         self.ai_sidebar.set_attachment(self.capture_attachment)
-        if self.capture_preview_dialog is not None:
-            self.capture_preview_dialog.close()
-        self.capture_preview_dialog = CapturePreviewDialog(self.capture_attachment, self)
-        self.capture_preview_dialog.show()
 
     def _end_capture_selection(self):
         self.video_view.cancel_selection()
@@ -890,6 +919,7 @@ class KVMQtGui(QMainWindow):
             self.keyboard_var = False
             if self.keyboard_op:
                 self.keyboard_op.release_all()
+            self._suspend_mouse_passthrough()
 
     def _save_settings(self):
         """
@@ -1867,6 +1897,10 @@ class KVMQtGui(QMainWindow):
             pixmap = QPixmap(int(native.width()), int(native.height()))
             pixmap.fill(Qt.GlobalColor.black)
             painter = QPainter(pixmap)
+            selection_was_visible = self.video_view.selection_item.isVisible()
+            marker_was_visible = self.video_view.parked_marker.isVisible()
+            self.video_view.selection_item.setVisible(False)
+            self.video_view.parked_marker.setVisible(False)
             try:
                 self.video_scene.render(
                     painter,
@@ -1875,6 +1909,8 @@ class KVMQtGui(QMainWindow):
                 )
             finally:
                 painter.end()
+                self.video_view.selection_item.setVisible(selection_was_visible)
+                self.video_view.parked_marker.setVisible(marker_was_visible)
             return pixmap
         # No native size yet — grab whatever the view is showing.
         return self.video_view.grab()
@@ -1885,6 +1921,8 @@ class KVMQtGui(QMainWindow):
         Args:
             event: QMouseEvent object containing mouse button and position.
         """
+        if self.mouse_passthrough_suspended:
+            return
         pressed = "pressed" if down else "released"
         logging.info(f"Mouse {self.BUTTON_MAP[button]} {pressed} at {int(x)},{int(y)}")
 
@@ -1892,20 +1930,31 @@ class KVMQtGui(QMainWindow):
             self.mouse_op.on_click(x, y, MouseButton[self.BUTTON_MAP[button]], down)
 
     def _on_mouse_move(self, x, y):
-        # Store original scene coordinates
-        self.pos_x = int(x)
-        self.pos_y = int(y)
-        self.mouse_var = True
+        if self.mouse_passthrough_suspended:
+            if self.mouse_parked_position is None:
+                return False
+            parked_x, parked_y = self.mouse_parked_position
+            if math.hypot(x - parked_x, y - parked_y) > self.mouse_reconnect_radius:
+                return False
+            self.mouse_passthrough_suspended = False
+            self.video_view.hide_parked_marker()
+            self.status_mouse_label.setText("Mouse: Reconnected")
 
         # Get the native camera resolution
         camera_width, camera_height = self._camera_resolution()
 
-        if 0 > self.pos_x or self.pos_x >= camera_width:
+        if 0 > x or x >= camera_width:
             logging.debug(f"X coordinate out of bounds: 0 <= {x} >= {camera_width}")
             return False
-        elif 0 > self.pos_y or self.pos_y >= camera_height:
+        if 0 > y or y >= camera_height:
             logging.debug(f"Y coordinate out of bounds: 0 <= {y} >= {camera_height}")
             return False
+
+        # Only retain positions that were forwarded to the target. Letterboxed
+        # areas may produce scene coordinates outside the native video bounds.
+        self.pos_x = int(x)
+        self.pos_y = int(y)
+        self.mouse_var = True
 
         report = f"Mouse: [x:{self.pos_x} y:{self.pos_y}] in [{camera_width}x{camera_height}]"
         logging.debug(report)
@@ -1917,6 +1966,29 @@ class KVMQtGui(QMainWindow):
             except (OverflowError, ValueError) as e:
                 logging.error(e)
                 logging.error(f"{self.pos_x}, {self.pos_y}, {camera_width}, {camera_height}")
+
+    def _suspend_mouse_passthrough(self):
+        if not self.mouse_passthrough_suspended and self.mouse_var:
+            self.mouse_parked_position = (float(self.pos_x), float(self.pos_y))
+            self.mouse_passthrough_suspended = True
+            self.video_view.show_parked_marker(self.pos_x, self.pos_y)
+            if self.mouse_op:
+                for button in (
+                    MouseButton.LEFT,
+                    MouseButton.MIDDLE,
+                    MouseButton.RIGHT,
+                ):
+                    self.mouse_op.on_click(self.pos_x, self.pos_y, button, False)
+            if self.keyboard_op:
+                self.keyboard_op.release_all()
+            self.status_mouse_label.setText(
+                f"Mouse: Parked at {self.pos_x},{self.pos_y}; reconnect nearby"
+            )
+            logging.info(
+                "Target mouse parked at %d,%d; passthrough suspended",
+                self.pos_x,
+                self.pos_y,
+            )
 
     def _toggle_mouse(self):
         logging.info("Toggling mouse pointer visibility")
@@ -1932,6 +2004,9 @@ class KVMQtGui(QMainWindow):
         Args:
             event: Tkinter event object containing scroll delta and position.
         """
+        if self.mouse_passthrough_suspended:
+            event.ignore()
+            return
         x = event.x()
         y = event.y()
         dx = event.angleDelta().x()
@@ -1950,7 +2025,21 @@ class KVMQtGui(QMainWindow):
         Args:
             event: QKeyEvent event object containing key information.
         """
-        logging.debug(f"Key pressed: {event.key()} (0x{event.key():02x})")
+        key = event.key()
+        if key in (Qt.Key.Key_C, Qt.Key.Key_R, Qt.Key.Key_A, Qt.Key.Key_M):
+            modifiers = event.modifiers()
+            required = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier
+            if modifiers == required:
+                if key == Qt.Key.Key_C:
+                    self._capture_full_frame()
+                elif key == Qt.Key.Key_R:
+                    self._start_capture_selection()
+                else:
+                    self._suspend_mouse_passthrough()
+                event.accept()
+                return
+
+        logging.debug(f"Key pressed: {key} (0x{key:02x})")
 
         if self.keyboard_op and self.keyboard_var:
             try:
