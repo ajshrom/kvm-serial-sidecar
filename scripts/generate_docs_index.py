@@ -6,7 +6,7 @@ README = ROOT / "README.md"
 CONTRIBUTING = ROOT / "CONTRIBUTING.md"
 DOCS_INDEX = ROOT / "docs" / "index.md"
 DOCS_CONTRIBUTING = ROOT / "docs" / "CONTRIBUTING.md"
-URL = "https://github.com/sjmf/kvm-serial"
+URL = "https://github.com/ajshrom/kvm-serial-sidecar"
 
 
 def generate_index() -> None:
@@ -24,7 +24,7 @@ def generate_index() -> None:
     # Asset URLs need to be absolute for docs site
     content = content.replace(
         'src="assets/icon.png"',
-        'src="https://raw.githubusercontent.com/sjmf/kvm-serial/main/assets/icon.png"',
+        'src="https://raw.githubusercontent.com/ajshrom/kvm-serial-sidecar/main/assets/icon.png"',
     )
 
     DOCS_INDEX.write_text(content, encoding="utf-8")

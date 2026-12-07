@@ -1,25 +1,43 @@
-# Serial KVM Controller (CH9329 and CH9350L)
+# KVM Serial Sidecar
 
 [![PyPI](https://img.shields.io/pypi/v/kvm-serial)](https://pypi.org/project/kvm-serial/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE.md)
-[![Black](https://img.shields.io/badge/code%20style-black-black)](https://github.com/sjmf/kvm-serial/actions/workflows/lint.yml)
-[![Run Tests](https://img.shields.io/github/actions/workflow/status/sjmf/kvm-serial/test.yml?label=Unit%20Tests)](https://github.com/sjmf/kvm-serial/actions/workflows/test.yml)
-[![codecov](https://img.shields.io/codecov/c/gh/sjmf/kvm-serial)](https://codecov.io/gh/sjmf/kvm-serial)
+[![Black](https://img.shields.io/badge/code%20style-black-black)](https://github.com/ajshrom/kvm-serial-sidecar/actions/workflows/lint.yml)
 
-A Software KVM for UART-to-USB-HID bridge chips (CH9329 and CH9350L).
+A personal fork of
+[sjmf/kvm-serial](https://github.com/sjmf/kvm-serial) that adds an integrated
+cloud vision sidebar while retaining the native KVM capture, screenshot, and
+CH9329/CH9350L input paths.
 
-Control your computers using an emulated keyboard and mouse!
+This fork is public so its implementation is reviewable, but it is tailored to
+the maintainer's Precision workstation and Magewell capture hardware. Upstream
+remains the authoritative general-purpose KVM project and may not include the
+sidecar or its hardware compatibility patches.
 
-This app and python module allows you to control a second device using a UART-to-USB-HID bridge chip
-(CH9329 or CH9350L) and a video capture device. You can find these from vendors on eBay and AliExpress
-for a low price. However, there is very little software support available for these modules, and protocol
-documentation is sparse.
+## Sidecar Features
 
-This software captures keyboard and mouse inputs from the local computer, sending these over a
-serial UART connection to the bridge chip, which will output USB HID mouse and keyboard
-movements and scan codes to the remote computer.
+- Full-frame and rectangular capture from original video frames
+- Inline multi-image chat with reorder and delete controls
+- Editable, locally saved system prompt
+- Explicit OpenAI-compatible vision requests with streaming responses
+- Resizable sidebar, chat font controls, and responsive video refitting
+- Target pointer parking and proximity reconnect
+- Capture/input hotkeys and CH9329 modifier/focus safeguards
+- V4L2 continuous/stepwise resolution fallback for Magewell capture
 
-The `kvm_serial` package provides options for running the GUI, or as a script providing flexible options.
+The cloud provider is advisory only. The sidecar never autonomously sends HID
+events, executes model output, or uploads captures without pressing
+**Send to Cloud**. API usage is billed separately from consumer subscriptions.
+
+## Upstream Project and Attribution
+
+The original project, protocol documentation, GUI architecture, MIT license,
+and ongoing upstream documentation remain from
+[sjmf/kvm-serial](https://github.com/sjmf/kvm-serial). This fork preserves that
+history and attribution rather than presenting the project as a replacement.
+
+The original README content follows below for upstream installation, supported
+hardware, GUI operation, and development guidance.
 
 <a href="https://github.com/sjmf/kvm-serial/releases/latest/"> <img align="left" src="assets/icon.png" alt="App icon" height="100" /></a>
 
@@ -48,7 +66,7 @@ kvm-serial supports both CH9329 and CH9350L bridge hardware. See the user guides
 - [CH9350L User Guide](docs/CH9350L_GUIDE.md) — dipswitch configuration, working states, and usage for CH9350L modules
 - [SUPPORTED_DEVICES.md](docs/SUPPORTED_DEVICES.md) — protocol and feature comparison
 
-## AI Sidecar
+## Sidecar Setup and Operation
 
 The fork includes an optional cloud vision sidebar. Captures stay in memory and
 are never transmitted until you explicitly press **Send to Cloud**. The
@@ -105,10 +123,22 @@ Research mode is explicitly unavailable until a provider-supported search tool
 is configured. Responses are rendered as untrusted text and are never
 executed or used to generate HID events.
 
-To roll back to the unchanged personal installation, continue using:
+### Branches
+
+- `main` is the stable, usable fork.
+- `feature/ai-sidebar` retains the completed sidecar feature history.
+- `reconcile/upstream-main` retains the initial upstream/hardware reconciliation.
+- Future upstream synchronization should fetch `sjmf/kvm-serial` as `upstream`
+  and reconcile changes rather than replacing fork-specific work.
+
+See [VIDEO.md](docs/VIDEO.md) for capture and Linux V4L2 details.
+
+For a local migration, keep the upstream/previous launcher separate until the
+new checkout passes hardware testing. Roll back by launching the previous
+installation; no existing launcher needs to be replaced. For example:
 
 ```bash
-/home/alex/bin/start-kvm-serial.sh
+~/Documents/kvm-serial/.venv/bin/python -m kvm_serial
 ```
 
 ## Kit List
