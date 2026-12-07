@@ -5,8 +5,8 @@
 This repository is a personal fork of
 [sjmf/kvm-serial](https://github.com/sjmf/kvm-serial) with an integrated AI
 vision sidebar. Contributions for the general KVM implementation should
-usually be submitted upstream; use this fork for sidecar, integration,
-Magewell-specific, and Precision-specific work.
+usually be submitted upstream; use this fork for sidecar, integration and
+some Magewell-specific work.
 
 For sidecar contributions:
 
@@ -23,7 +23,7 @@ For sidecar contributions:
   resolution/frame-rate/input behavior. Do not claim hardware verification
   from mocks alone.
 
-The original upstream contribution guidance continues below.
+The original upstream contribution guidance continues below:
 
 Firstly, thank you for taking the time to contribute! I really appreciate it. ❤️
 
