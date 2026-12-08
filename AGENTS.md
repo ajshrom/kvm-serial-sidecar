@@ -98,7 +98,7 @@ does not own a competing capture reader.
 
 Mouse coordinates are in scene space (native camera resolution), not window pixels. `_on_mouse_move()` guards against out-of-bounds before calling `MouseOp.on_move()`.
 
-### Sidecar (`kvm_serial/ai.py`, `ai_ui.py`, `capture.py`, `ai_config.py`)
+### Sidecar (`kvm_serial/ai.py`, `ai_ui.py`, `capture.py`, `ai_config.py`, `ai_session.py`)
 
 - `capture.py` owns capture geometry and PNG attachment creation.
 - `ai.py` owns provider-neutral conversation state and the OpenAI-compatible
@@ -107,6 +107,8 @@ Mouse coordinates are in scene space (native camera resolution), not window pixe
   cancellation worker.
 - `ai_config.py` reads/writes `.kvm-sidecar-config.json`, which is ignored by
   Git and contains the locally editable system prompt.
+- `ai_session.py` performs atomic crash-recovery saves and self-contained HTML
+  exports. `.kvm-chat-session.json` must remain ignored.
 
 The provider is advisory only. Captures and prompts must be sent only after
 explicit user submission. Never execute model output, send HID events from
@@ -116,6 +118,8 @@ model output, automatically open links, or upload continuously.
 
 - `.env` contains provider endpoint/model/key values and must remain ignored.
 - `.kvm-sidecar-config.json` contains the system prompt and must remain ignored.
+- `.kvm-chat-session.json` contains captured images and partial conversation
+  state; it must remain ignored and permission-restricted.
 - Never log credentials, full prompts, screenshots, or encoded image payloads.
 - Do not add automatic retries for paid requests.
 

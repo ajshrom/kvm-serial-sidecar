@@ -213,6 +213,10 @@ class VideoGraphicsView(QGraphicsView):
             self.main_window.mouse_reconnect_armed = True
         super().leaveEvent(event)
 
+    def focusNextPrevChild(self, _next: bool) -> bool:
+        """Keep Tab available to the target instead of traversing local Qt controls."""
+        return False
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if self.selection_active and event.key() == Qt.Key.Key_Escape:
             self.cancel_selection()
@@ -2118,6 +2122,9 @@ class KVMQtGui(QMainWindow):
                 QMessageBox.critical(self, "Error", f"Error writing to serial port: {e}")
                 self._on_quit()
 
+        if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            event.accept()
+            return
         super().keyPressEvent(event)
 
     def keyReleaseEvent(self, event: QKeyEvent):
@@ -2135,6 +2142,9 @@ class KVMQtGui(QMainWindow):
             QMessageBox.critical(self, "Error", f"Error writing to serial port: {e}")
             self._on_quit()
 
+        if event.key() in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+            event.accept()
+            return
         super().keyReleaseEvent(event)
 
     def _get_version(self):
@@ -2246,6 +2256,12 @@ class KVMQtGui(QMainWindow):
 
     def closeEvent(self, event):
         """Clean up resources when closing the application"""
+        if hasattr(self, "ai_sidebar"):
+            try:
+                self.ai_sidebar.flush_session()
+            except Exception as e:
+                logging.error(f"Failed to save AI chat session during shutdown: {e}")
+
         # Stop and tear down the active QCamera (QtMultimedia owns the threading
         # internally, so no manual quit/wait is needed)
         self._stop_camera()

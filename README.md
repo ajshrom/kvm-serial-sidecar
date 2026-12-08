@@ -107,6 +107,11 @@ follow-up text at the bottom, and press **Send to Cloud**.
 Subsequent messages include earlier captured images from the session, subject
 to a bounded in-memory history.
 
+Responses stream into a Markdown-aware message card so the video and HID paths
+remain interactive. Use **Cancel** to stop a response; any received partial
+text is retained as part of the conversation. **↓ Latest** returns to the
+bottom after scrolling through older messages.
+
 Use **Ctrl++**, **Ctrl+-**, or **Ctrl+mouse wheel** while in the sidebar to
 change the chat font size. The pane starts at 400 pixels wide, and the KVM
 window starts at 95% of the host monitor's available size.
@@ -115,9 +120,15 @@ When leaving the target video area, mouse forwarding is parked so the target
 cursor stays where it was. **Ctrl+Alt+A** parks it explicitly
 (`Ctrl+Alt+M` also works). Forwarding
 reconnects only when the host pointer returns near the parked target location.
-**New Conversation** clears chat history but retains the editable system prompt.
-**Cancel** stops processing further streamed chunks and does not retry
-automatically.
+Tab and Shift+Tab are forwarded to the controlled computer without traversing
+local Qt controls.
+
+The current conversation, inline images, and partial response are autosaved
+locally in `.kvm-chat-session.json` after updates and restored on restart.
+Use **Save Chat** to export the complete conversation as a self-contained HTML
+archive with embedded images. **New Conversation** clears chat history but
+retains the editable system prompt. **Cancel** stops processing further
+streamed chunks and does not retry automatically.
 
 Research mode is explicitly unavailable until a provider-supported search tool
 is configured. Responses are rendered as untrusted text and are never

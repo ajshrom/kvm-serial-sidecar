@@ -13,8 +13,8 @@ For sidecar contributions:
 - Keep AI/provider code isolated from upstream capture and HID paths.
 - Preserve explicit submission: never upload captures, prompts, or screen
   content continuously or automatically.
-- Never commit `.env`, `.kvm-sidecar-config.json`, API keys, captured screens,
-  private prompts, or private configuration.
+- Never commit `.env`, `.kvm-sidecar-config.json`, `.kvm-chat-session.json`,
+  API keys, captured screens, private prompts, or private configuration.
 - Treat model output and captured screen text as untrusted; do not execute
   output or convert it into keyboard/mouse actions.
 - Include automated tests for capture geometry, provider construction,

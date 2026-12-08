@@ -41,6 +41,7 @@ KEYS_WITH_CODES = {
     Qt.Key.Key_Escape: 0x29,
     Qt.Key.Key_Backspace: 0x2A,
     Qt.Key.Key_Tab: 0x2B,
+    Qt.Key.Key_Backtab: 0x2B,
     Qt.Key.Key_Space: 0x2C,
     # 0x2D-0x38 are punctuation and symbols, handled by character handling
     # - = [ ] \ # ; ' ` , /

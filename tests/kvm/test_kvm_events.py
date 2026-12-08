@@ -248,6 +248,38 @@ class TestKVMEventHandling(
         with patch("kvm_serial.kvm.QMainWindow.keyPressEvent"):
             app.keyPressEvent(mock_event)
 
+    def test_tab_is_forwarded_without_host_focus_navigation(self):
+        app = self.create_kvm_app()
+        app.keyboard_var = True
+        app.keyboard_op = MagicMock()
+        app.keyboard_op.parse_key.return_value = True
+        event = MagicMock(spec=QKeyEvent)
+        event.key.return_value = Qt.Key.Key_Tab
+        event.type.return_value = QEvent.Type.KeyPress
+
+        with patch("kvm_serial.kvm.QMainWindow.keyPressEvent") as host_handler:
+            app.keyPressEvent(event)
+
+        app.keyboard_op.parse_key.assert_called_once_with(event)
+        event.accept.assert_called_once()
+        host_handler.assert_not_called()
+
+    def test_backtab_is_forwarded_without_host_focus_navigation(self):
+        app = self.create_kvm_app()
+        app.keyboard_var = True
+        app.keyboard_op = MagicMock()
+        app.keyboard_op.parse_key.return_value = True
+        event = MagicMock(spec=QKeyEvent)
+        event.key.return_value = Qt.Key.Key_Backtab
+        event.type.return_value = QEvent.Type.KeyPress
+
+        with patch("kvm_serial.kvm.QMainWindow.keyPressEvent") as host_handler:
+            app.keyPressEvent(event)
+
+        app.keyboard_op.parse_key.assert_called_once_with(event)
+        event.accept.assert_called_once()
+        host_handler.assert_not_called()
+
     def test_keyboard_press_is_ignored_when_view_not_capturing_input(self):
         app = self.create_kvm_app()
         app.keyboard_var = False

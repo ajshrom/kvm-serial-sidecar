@@ -61,6 +61,29 @@ def test_ctrl_press_is_sent_immediately():
     )
 
 
+def test_backtab_maps_to_hid_tab():
+    op = make_op()
+
+    op.parse_key(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Shift,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+    )
+    op.parse_key(
+        QKeyEvent(
+            QKeyEvent.Type.KeyPress,
+            Qt.Key.Key_Backtab,
+            Qt.KeyboardModifier.ShiftModifier,
+        )
+    )
+
+    assert op.hid_serial_out.send_scancode.call_args.args[0] == bytes(
+        [0x02, 0, 0x2B, 0, 0, 0, 0, 0]
+    )
+
+
 def test_release_all_clears_modifiers_and_sends_empty_report():
     op = make_op()
     op.modifier_map[Qt.Key.Key_Control] = bytes([0x01, 0, 0, 0, 0, 0, 0, 0])

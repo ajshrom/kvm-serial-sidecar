@@ -1,17 +1,20 @@
 """Qt sidebar and background worker for explicit cloud vision requests."""
 
 from typing import Callable, Optional
+from pathlib import Path
 
-from PyQt5.QtCore import QEvent, QThread, Qt, pyqtSignal
-from PyQt5.QtGui import QFont, QImage, QKeySequence, QPixmap
+from PyQt5.QtCore import QEvent, QThread, QTimer, Qt, pyqtSignal
+from PyQt5.QtGui import QFont, QImage, QKeySequence, QPixmap, QTextCursor
 from PyQt5.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
+    QFileDialog,
     QScrollArea,
     QShortcut,
+    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -24,6 +27,13 @@ from kvm_serial.ai import (
     OpenAICompatibleProvider,
 )
 from kvm_serial.ai_config import load_ai_config, save_ai_config
+from kvm_serial.ai_session import (
+    load_session,
+    save_html,
+    save_session,
+    session_path,
+    snapshot_messages,
+)
 from kvm_serial.capture import CaptureAttachment
 
 
@@ -32,16 +42,16 @@ class AIWorker(QThread):
     request_completed = pyqtSignal(str)
     request_failed = pyqtSignal(str)
 
-    def __init__(self, provider, messages):
+    def __init__(self, provider, conversation):
         super().__init__()
         self.provider = provider
-        self.messages = messages
+        self.conversation = conversation
         self.response_parts: list[str] = []
 
     def run(self):
         try:
             for chunk in self.provider.stream(
-                self.messages,
+                self.conversation.api_messages(),
                 cancelled=self.isInterruptionRequested,
             ):
                 self.response_parts.append(chunk)
@@ -54,6 +64,46 @@ class AIWorker(QThread):
                 self.request_failed.emit(str(e))
 
 
+class SessionSaveWorker(QThread):
+    save_completed = pyqtSignal(str)
+    save_failed = pyqtSignal(str)
+
+    def __init__(
+        self,
+        path: Path,
+        system_prompt: str,
+        messages,
+        partial_response: str = "",
+        export_html: bool = False,
+    ):
+        super().__init__()
+        self.path = path
+        self.system_prompt = system_prompt
+        self.messages = snapshot_messages(messages)
+        self.partial_response = partial_response
+        self.export_html = export_html
+
+    def run(self):
+        try:
+            if self.export_html:
+                save_html(
+                    self.path,
+                    self.system_prompt,
+                    self.messages,
+                    self.partial_response,
+                )
+            else:
+                save_session(
+                    self.path,
+                    self.system_prompt,
+                    self.messages,
+                    self.partial_response,
+                )
+            self.save_completed.emit(str(self.path))
+        except Exception as e:
+            self.save_failed.emit(str(e))
+
+
 class AISidebar(QWidget):
     def __init__(
         self,
@@ -64,10 +114,30 @@ class AISidebar(QWidget):
         self.provider_factory = provider_factory or self._default_provider
         config = load_ai_config()
         save_ai_config(config["system_prompt"])
-        self.conversation = Conversation(system_prompt=config["system_prompt"])
+        self.session_file = session_path()
+        try:
+            restored = load_session(self.session_file)
+        except (OSError, ValueError):
+            restored = None
+        self.conversation = restored or Conversation(system_prompt=config["system_prompt"])
         self.worker: Optional[AIWorker] = None
         self.response_text = ""
         self.chat_font_size = 11
+        self.streaming_browser: Optional[QTextBrowser] = None
+        self.cancel_requested = False
+        self.response_completed = False
+        self.new_conversation_pending = False
+        self._autosave_worker: Optional[SessionSaveWorker] = None
+        self._autosave_dirty = False
+        self._export_worker: Optional[SessionSaveWorker] = None
+        self.stream_update_timer = QTimer(self)
+        self.stream_update_timer.setSingleShot(True)
+        self.stream_update_timer.setInterval(40)
+        self.stream_update_timer.timeout.connect(self._render_streaming_response)
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.setSingleShot(True)
+        self.autosave_timer.setInterval(1500)
+        self.autosave_timer.timeout.connect(self._save_session_now)
         self.setMinimumWidth(320)
 
         layout = QVBoxLayout(self)
@@ -79,7 +149,7 @@ class AISidebar(QWidget):
         layout.addWidget(QLabel("System prompt (saved locally)", self))
         self.system_prompt = QTextEdit(self)
         self.system_prompt.setMaximumHeight(120)
-        self.system_prompt.setPlainText(config["system_prompt"])
+        self.system_prompt.setPlainText(self.conversation.system_prompt)
         self.system_prompt.textChanged.connect(self._save_system_prompt)
         layout.addWidget(self.system_prompt)
 
@@ -92,6 +162,8 @@ class AISidebar(QWidget):
         self.chat_layout.setSpacing(8)
         self.chat_layout.addStretch()
         self.chat_scroll.setWidget(self.chat_container)
+        self.follow_output = True
+        self.chat_scroll.verticalScrollBar().valueChanged.connect(self._on_chat_scroll)
         self.chat_scroll.installEventFilter(self)
         self.chat_scroll.viewport().installEventFilter(self)
         layout.addWidget(self.chat_scroll, 1)
@@ -118,13 +190,17 @@ class AISidebar(QWidget):
         layout.addWidget(self.status)
 
         footer = QHBoxLayout()
-        clear_button = QPushButton("Clear", self)
-        clear_button.clicked.connect(self.clear)
+        save_button = QPushButton("Save Chat", self)
+        save_button.clicked.connect(self.export_chat)
         new_button = QPushButton("New Conversation", self)
         new_button.clicked.connect(self.new_conversation)
-        footer.addWidget(clear_button)
+        footer.addWidget(save_button)
         footer.addWidget(new_button)
         layout.addLayout(footer)
+
+        jump_button = QPushButton("↓ Latest", self)
+        jump_button.clicked.connect(self.scroll_to_bottom)
+        layout.addWidget(jump_button)
 
         layout.addWidget(
             QLabel(
@@ -133,6 +209,7 @@ class AISidebar(QWidget):
             )
         )
         self._install_zoom_shortcuts()
+        self._render_chat()
 
     def _default_provider(self):
         return OpenAICompatibleProvider(AIProviderConfig.from_environment())
@@ -145,6 +222,7 @@ class AISidebar(QWidget):
             attachment.to_png_bytes(),
         )
         self._render_chat()
+        self._schedule_autosave()
         self.status.setText("Capture added inline. It has not been transmitted.")
 
     def submit(self):
@@ -168,7 +246,16 @@ class AISidebar(QWidget):
             return
 
         self.response_text = ""
-        self.worker = AIWorker(provider, self.conversation.api_messages())
+        response_snapshot = Conversation(
+            system_prompt=self.conversation.system_prompt,
+            max_messages=self.conversation.max_messages,
+            max_text_characters=self.conversation.max_text_characters,
+            max_images=self.conversation.max_images,
+            messages=snapshot_messages(self.conversation.messages),
+        )
+        self.cancel_requested = False
+        self.response_completed = False
+        self.worker = AIWorker(provider, response_snapshot)
         self.worker.chunk_received.connect(self._append_chunk)
         self.worker.request_completed.connect(self._completed)
         self.worker.request_failed.connect(self._failed)
@@ -178,16 +265,22 @@ class AISidebar(QWidget):
         self.send_button.setEnabled(False)
         self.cancel_button.setEnabled(True)
         self.status.setText("Sending the inline conversation and captured images...")
+        self._render_chat()
+        self._schedule_autosave()
 
     def _append_chunk(self, chunk):
         self.response_text += chunk
-        self._render_chat(self.response_text)
+        if not self.stream_update_timer.isActive():
+            self.stream_update_timer.start()
 
     def _completed(self, text):
+        self.stream_update_timer.stop()
         if text:
             self.conversation.add_assistant(text)
             self.response_text = ""
-            self._render_chat()
+            self._finalize_stream_card(text)
+        self.response_completed = True
+        self._schedule_autosave()
         self.status.setText("Response complete. Follow up, or attach a fresh capture.")
 
     def _failed(self, message):
@@ -197,32 +290,48 @@ class AISidebar(QWidget):
     def _thread_finished(self):
         self.send_button.setEnabled(True)
         self.cancel_button.setEnabled(False)
+        if not self.response_completed and self.response_text:
+            self.conversation.add_assistant(self.response_text)
+            partial = self.response_text
+            self.response_text = ""
+            self._finalize_stream_card(partial)
+            self.status.setText("Partial response retained. Add a follow-up or edit the request.")
+            self._schedule_autosave()
+        if self.new_conversation_pending:
+            self.new_conversation_pending = False
+            self._clear_conversation()
 
     def cancel(self):
         if self.worker is not None and self.worker.isRunning():
+            self.cancel_requested = True
             self.worker.requestInterruption()
             self.status.setText("Cancelling; no automatic retry will be made.")
             self.cancel_button.setEnabled(False)
 
-    def clear(self):
-        self.prompt.clear()
-        self.response_text = ""
-        self.status.setText("Message editor cleared; conversation remains in memory.")
-
     def new_conversation(self):
         if self.worker is not None and self.worker.isRunning():
             self.worker.requestInterruption()
+            self.cancel_requested = True
+            self.new_conversation_pending = True
+            self.status.setText("Stopping the response, then starting a new conversation...")
+            return
+        self._clear_conversation()
+
+    def _clear_conversation(self):
         self.conversation.clear()
         self._render_chat()
         self.prompt.clear()
         self.response_text = ""
+        self.streaming_browser = None
         self.status.setText("New conversation. No history is retained.")
+        self._schedule_autosave()
 
     def _save_system_prompt(self):
         prompt = self.system_prompt.toPlainText()
         self.conversation.system_prompt = prompt
         try:
             save_ai_config(prompt)
+            self._schedule_autosave()
         except OSError as e:
             self.status.setText(f"Could not save local system prompt: {e}")
 
@@ -231,14 +340,42 @@ class AISidebar(QWidget):
         for index, message in enumerate(self.conversation.messages):
             self.chat_layout.addWidget(self._create_message_card(index, message))
 
-        if pending_response:
-            self.chat_layout.addWidget(
-                self._create_text_card("Assistant", pending_response, image=None)
-            )
+        if pending_response or (self.worker is not None and self.worker.isRunning()):
+            card = self._create_text_card("Assistant", "", image=None)
+            self.streaming_browser = card.body_browser
+            self.chat_layout.addWidget(card)
+            self.rendered_response_length = 0
+            if pending_response:
+                self.streaming_browser.setPlainText(pending_response)
+                self.rendered_response_length = len(pending_response)
+        else:
+            self.streaming_browser = None
         self.chat_layout.addStretch()
-        self.chat_scroll.verticalScrollBar().setValue(
-            self.chat_scroll.verticalScrollBar().maximum()
-        )
+        self.scroll_to_bottom()
+
+    def _render_streaming_response(self):
+        if self.streaming_browser is None:
+            self._render_chat(self.response_text)
+            return
+        new_text = self.response_text[self.rendered_response_length :]
+        cursor = self.streaming_browser.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        cursor.insertText(new_text)
+        self.rendered_response_length = len(self.response_text)
+        self._resize_text_browser(self.streaming_browser)
+        if self.follow_output:
+            self.scroll_to_bottom()
+        self._schedule_autosave()
+
+    def _finalize_stream_card(self, text):
+        if self.streaming_browser is None:
+            self._render_chat(text)
+            return
+        self.streaming_browser.setMarkdown(text)
+        self._resize_text_browser(self.streaming_browser)
+        self.streaming_browser = None
+        if self.follow_output:
+            self.scroll_to_bottom()
 
     def _clear_chat_layout(self):
         while self.chat_layout.count():
@@ -277,11 +414,14 @@ class AISidebar(QWidget):
         author.setStyleSheet("font-weight: 600;")
         layout.addWidget(author)
         if text:
-            body = QLabel(text, card)
-            body.setWordWrap(True)
-            body.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            body.setTextFormat(Qt.PlainText)
+            body = self._create_text_browser(text, markdown=label == "Assistant", parent=card)
             layout.addWidget(body)
+            card.body_browser = body
+        else:
+            card.body_browser = self._create_text_browser(
+                "", markdown=label == "Assistant", parent=card
+            )
+            layout.addWidget(card.body_browser)
         if image is not None and not image.isNull():
             preview = QLabel(card)
             pixmap = QPixmap.fromImage(image).scaledToWidth(
@@ -294,11 +434,44 @@ class AISidebar(QWidget):
         self._apply_chat_font(card)
         return card
 
+    def _create_text_browser(self, text, markdown, parent):
+        body = QTextBrowser(parent)
+        body.setOpenExternalLinks(False)
+        body.setOpenLinks(False)
+        body.setFrameShape(QFrame.Shape.NoFrame)
+        body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        body.document().setDefaultStyleSheet(
+            "pre, code { font-family: monospace; } pre { white-space: pre-wrap; }"
+        )
+        if markdown:
+            body.setMarkdown(text)
+        else:
+            body.setPlainText(text)
+        body.document().documentLayout().documentSizeChanged.connect(
+            lambda *_args, browser=body: self._resize_text_browser(browser)
+        )
+        self._resize_text_browser(body)
+        return body
+
+    def _resize_text_browser(self, browser):
+        document_layout = browser.document().documentLayout()
+        document_layout.blockSignals(True)
+        try:
+            browser.document().adjustSize()
+            height = int(browser.document().size().height()) + 12
+            target = max(28, height)
+            if browser.height() != target:
+                browser.setFixedHeight(target)
+        finally:
+            document_layout.blockSignals(False)
+
     def _move_image(self, message_index: int, direction: int):
         if self.worker is not None and self.worker.isRunning():
             return
         self.conversation.move_image(message_index, direction)
         self._render_chat()
+        self._schedule_autosave()
         self.status.setText("Capture order updated. It has not been transmitted.")
 
     def _delete_image(self, message_index: int):
@@ -306,6 +479,7 @@ class AISidebar(QWidget):
             return
         self.conversation.delete_image(message_index)
         self._render_chat()
+        self._schedule_autosave()
         self.status.setText("Capture deleted from the pending conversation.")
 
     def _install_zoom_shortcuts(self):
@@ -338,7 +512,80 @@ class AISidebar(QWidget):
         font = widget.font() or QFont()
         font.setPointSize(self.chat_font_size)
         widget.setFont(font)
-        for child in widget.findChildren(QLabel):
+        for child in widget.findChildren((QLabel, QTextBrowser)):
             child_font = child.font()
             child_font.setPointSize(self.chat_font_size)
             child.setFont(child_font)
+
+    def scroll_to_bottom(self):
+        self.follow_output = True
+        scrollbar = self.chat_scroll.verticalScrollBar()
+        scrollbar.setValue(scrollbar.maximum())
+
+    def _on_chat_scroll(self):
+        scrollbar = self.chat_scroll.verticalScrollBar()
+        self.follow_output = scrollbar.value() >= scrollbar.maximum() - 16
+
+    def export_chat(self):
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Save Chat",
+            "kvm-sidecar-chat.html",
+            "HTML Chat Archive (*.html)",
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".html"):
+            path += ".html"
+        self.status.setText("Saving chat archive...")
+        self._export_worker = SessionSaveWorker(
+            Path(path),
+            self.conversation.system_prompt,
+            self.conversation.messages,
+            self.response_text,
+            export_html=True,
+        )
+        self._export_worker.save_completed.connect(
+            lambda saved: self.status.setText(f"Chat saved to {saved}")
+        )
+        self._export_worker.save_failed.connect(self._save_failed)
+        self._export_worker.start()
+
+    def _schedule_autosave(self):
+        if not self.autosave_timer.isActive():
+            self.autosave_timer.start()
+
+    def _save_session_now(self):
+        if self._autosave_worker is not None and self._autosave_worker.isRunning():
+            self._autosave_dirty = True
+            return
+        self._autosave_worker = SessionSaveWorker(
+            self.session_file,
+            self.conversation.system_prompt,
+            self.conversation.messages,
+            self.response_text,
+        )
+        self._autosave_worker.save_failed.connect(self._save_failed)
+        self._autosave_worker.finished.connect(self._autosave_finished)
+        self._autosave_worker.start()
+
+    def _autosave_finished(self):
+        if self._autosave_dirty:
+            self._autosave_dirty = False
+            self._save_session_now()
+
+    def _save_failed(self, message):
+        self.status.setText(f"Could not save chat: {message}")
+
+    def flush_session(self):
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.requestInterruption()
+            self.worker.wait(3000)
+        if self._autosave_worker is not None and self._autosave_worker.isRunning():
+            self._autosave_worker.wait()
+        save_session(
+            self.session_file,
+            self.conversation.system_prompt,
+            self.conversation.messages,
+            self.response_text,
+        )
